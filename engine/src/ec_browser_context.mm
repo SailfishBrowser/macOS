@@ -431,6 +431,12 @@ NSHashTable<ECBrowserContext*>* Contexts() {
 
 + (void)releaseBrowsersForQuit {
   for (ECBrowserContext* context in Contexts().allObjects) {
+    // The shell keeps no incognito page, and an incognito profile goes with
+    // its last browser, so its pages are closed before its browsers go.
+    if (context->_profile && context->_profile->IsOffTheRecord()) {
+      [context closeAll];
+      continue;
+    }
     for (ECWindow* window in context->_windows.allObjects) {
       if (window != context->_hiddenWindow) {
         [window close];

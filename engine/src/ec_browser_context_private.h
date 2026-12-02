@@ -45,7 +45,8 @@ bool CookieIsUnderDomains(const net::CanonicalCookie& cookie,
 // window delegate is told of as Chrome-opened.
 - (void)openWindowForTab:(nullable ECWebContents*)tab;
 // Destroys every context's browsers, keeping their pages alive without a tab
-// until the shell closes them, as Chrome starts quitting.
+// until the shell closes them, as Chrome starts quitting; an incognito
+// context's pages close first.
 + (void)releaseBrowsersForQuit;
 // The open web contents, closed with the context.
 @property(readonly) NSHashTable<ECWebContents*>* webContents;
