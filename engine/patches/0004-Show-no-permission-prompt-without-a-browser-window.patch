@@ -1,13 +1,15 @@
 From: harunkkhan <harunkkhan1@gmail.com>
 Subject: [PATCH] Show no permission prompt without a browser window
 
-Chrome's permission bubbles anchor to a browser window. EngineCore's tabs
-have none, so their requests get no prompt and stay pending.
+Chrome's permission bubbles anchor to a browser window. A page in no
+browser window (an extension page, for one) has none, so its requests get
+no prompt and stay pending. EngineCore's tabs are in browsers and carry
+their own prompt factory, which this does not reach.
 ---
 diff --git a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
 --- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
 +++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
-@@ -292,6 +292,10 @@
+@@ -313,6 +313,10 @@ bool ShouldShowPermissionPromptEvenIfOmniboxEditedOrEmpty(
  std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {

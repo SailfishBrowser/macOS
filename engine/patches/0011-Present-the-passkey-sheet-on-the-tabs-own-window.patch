@@ -10,7 +10,7 @@ no widget.
 diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 --- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 +++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
-@@ -1256,6 +1256,13 @@
+@@ -1408,6 +1408,13 @@ void ChromeAuthenticatorRequestDelegate::ConfigureNSWindow(
      if (window) {
        discovery_factory->set_nswindow(window);
      }

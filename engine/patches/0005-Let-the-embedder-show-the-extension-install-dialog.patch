@@ -7,7 +7,7 @@ asks its embedder instead, through a replaceable default callback.
 diff --git a/chrome/browser/extensions/extension_install_prompt.h b/chrome/browser/extensions/extension_install_prompt.h
 --- a/chrome/browser/extensions/extension_install_prompt.h
 +++ b/chrome/browser/extensions/extension_install_prompt.h
-@@ -59,6 +59,9 @@
+@@ -59,6 +59,9 @@ class ExtensionInstallPrompt : public extensions::ExtensionInstallPromptClient {
    // Callback to show the default extension install dialog.
    // The implementations of this function are platform-specific.
    static ShowDialogCallback GetDefaultShowDialogCallback();
@@ -20,7 +20,7 @@ diff --git a/chrome/browser/extensions/extension_install_prompt.h b/chrome/brows
 diff --git a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 --- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 +++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
-@@ -729,8 +729,21 @@
+@@ -759,8 +759,21 @@ void ExtensionInstallDialogView::EnableInstallButton() {
  BEGIN_METADATA(ExtensionInstallDialogView)
  END_METADATA
  

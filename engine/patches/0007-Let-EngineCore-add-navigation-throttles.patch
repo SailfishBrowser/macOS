@@ -8,7 +8,7 @@ adds them.
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 +++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-@@ -282,6 +282,8 @@
+@@ -285,6 +285,8 @@ void MaybeCreateAndAddVisitedLinkNavigationThrottle(
        registry, history_service));
  }
  
@@ -17,7 +17,7 @@ diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.c
  }  // namespace
  
  void CreateAndAddChromeThrottlesForNavigation(
-@@ -637,6 +639,15 @@
+@@ -645,6 +647,15 @@ void CreateAndAddChromeThrottlesForNavigation(
    glic::GlicGuestNavigationThrottle::MaybeCreateAndAdd(registry);
  
    pwc::PwcNavigationThrottle::MaybeCreateAndAdd(registry);
@@ -36,7 +36,7 @@ diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.c
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.h b/chrome/browser/chrome_content_browser_client_navigation_throttles.h
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.h
 +++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.h
-@@ -18,4 +18,8 @@
+@@ -18,4 +18,8 @@ void CreateAndAddChromeThrottlesForNavigation(
  void CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(
      content::NavigationThrottleRegistry& registry);
  

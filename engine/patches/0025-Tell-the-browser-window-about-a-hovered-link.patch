@@ -1,0 +1,36 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Tell the browser window about a hovered link
+
+BrowserWebContentsDelegate::UpdateTargetURL() shows a hovered link only in
+the window's status bubbles, which it casts to StatusBubbleViews.
+EngineCore's windows have no status bubble, and the shell shows the link
+itself, which it heard from the bridge as the tabs' delegate before they
+were in a browser. The delegate now also tells the browser window, whose
+default does nothing.
+---
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -867,6 +867,7 @@ void BrowserWebContentsDelegate::SetContentsBounds(content::WebContents* source,
+ 
+ void BrowserWebContentsDelegate::UpdateTargetURL(content::WebContents* source,
+                                                  const GURL& url) {
++  window_->UpdateTargetURL(source, url);
+   std::vector<StatusBubble*> status_bubbles =
+       browser_ui_controller_->GetStatusBubbles();
+   for (StatusBubble* status_bubble : status_bubbles) {
+diff --git a/chrome/browser/ui/browser_window.h b/chrome/browser/ui/browser_window.h
+--- a/chrome/browser/ui/browser_window.h
++++ b/chrome/browser/ui/browser_window.h
+@@ -413,6 +413,11 @@ class BrowserWindow : public ui::BaseWindow {
+   virtual bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
+                                  const content::ContextMenuParams& params);
+ 
++  // The pointer moved onto a link in `contents` (its URL) or off it (an
++  // empty URL). Chrome's windows show it in their status bubbles instead.
++  virtual void UpdateTargetURL(content::WebContents* contents,
++                               const GURL& url) {}
++
+   // Construct a FindBar implementation for the |browser|.
+   virtual std::unique_ptr<FindBar> CreateFindBar() = 0;
+ 

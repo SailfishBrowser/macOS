@@ -10,7 +10,7 @@ it.
 diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
 --- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
 +++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
-@@ -40,12 +40,7 @@
+@@ -62,12 +62,7 @@ base::OnceCallback<Signature> WrapCallbackWithAsyncDefaultInvokeIfNotRun(
  NotificationDispatcherMojo::NotificationDispatcherMojo(
      std::unique_ptr<MacNotificationProviderFactory> provider_factory)
      : provider_factory_(std::move(provider_factory)),

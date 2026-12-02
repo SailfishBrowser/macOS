@@ -23,15 +23,14 @@
 #include "chrome/browser/devtools/devtools_toggle_action.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
-#include "chrome/browser/file_select_helper.h"
-#include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h"
-#include "chrome/browser/ui/tab_helpers.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
@@ -42,9 +41,16 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/download/public/common/download_url_parameters.h"
 #include "components/favicon/content/content_favicon_driver.h"
+#include "components/favicon/core/favicon_driver_observer.h"
+#include "components/find_in_page/find_result_observer.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/find_in_page/find_types.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_manager.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
+#include "components/javascript_dialogs/tab_modal_dialog_manager_delegate.h"
+#include "components/javascript_dialogs/tab_modal_dialog_view.h"
 #include "components/js_injection/browser/js_communication_host.h"
 #include "components/js_injection/browser/web_message.h"
 #include "components/js_injection/browser/web_message_host.h"
@@ -59,6 +65,7 @@
 #include "components/security_state/core/security_state.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/shared_highlighting/core/common/fragment_directives_utils.h"
 #include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
 #include "components/translate/core/browser/translate_manager.h"
@@ -72,15 +79,16 @@
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/download_manager.h"
-#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/picture_in_picture_window_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -89,10 +97,10 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/isolated_world_ids.h"
 #import "engine_core/ec_browser_context_private.h"
+#import "engine_core/ec_browser_window.h"
 #include "media/mojo/mojom/media_player.mojom.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/apple/url_conversions.h"
@@ -106,7 +114,6 @@
 #include "third_party/blink/public/common/context_menu_data/context_menu_data.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
-#include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
 #include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
@@ -133,14 +140,6 @@
                     disposition:(WindowOpenDisposition)disposition
                     userGesture:(BOOL)userGesture;
 @end
-
-// A friend of TabHelpers (patches/0003).
-class EngineCoreTabHelpers {
- public:
-  static void Attach(content::WebContents* contents) {
-    TabHelpers::AttachTabHelpers(contents);
-  }
-};
 
 namespace {
 
@@ -255,10 +254,13 @@ class PermissionPromptBridge : public permissions::PermissionPrompt {
   base::WeakPtrFactory<PermissionPromptBridge> weak_factory_{this};
 };
 
-class WebContentsDelegateBridge : public content::WebContentsDelegate,
-                                  public content::JavaScriptDialogManager,
-                                  public content::WebContentsObserver,
-                                  public zoom::ZoomObserver {
+// What the bridge learns of a web contents for its delegate: Chrome's
+// BrowserWebContentsDelegate is the tab's WebContentsDelegate, so page state
+// comes from observing the web contents and its helpers.
+class WebContentsDelegateBridge : public content::WebContentsObserver,
+                                  public zoom::ZoomObserver,
+                                  public find_in_page::FindResultObserver,
+                                  public favicon::FaviconDriverObserver {
  public:
   explicit WebContentsDelegateBridge(ECWebContents* owner) : owner_(owner) {}
 
@@ -285,15 +287,6 @@ class WebContentsDelegateBridge : public content::WebContentsDelegate,
     }
   }
 
-  void UpdateTargetURL(content::WebContents* source, const GURL& url) override {
-    if ([owner_.delegate respondsToSelector:@selector
-                         (webContents:didUpdateTargetURL:)]) {
-      [owner_.delegate webContents:owner_
-                didUpdateTargetURL:url.is_empty() ? nil
-                                                  : net::NSURLWithGURL(url)];
-    }
-  }
-
   std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
       content::WebContents* contents,
       permissions::PermissionPrompt::Delegate* delegate) {
@@ -305,89 +298,40 @@ class WebContentsDelegateBridge : public content::WebContentsDelegate,
     return std::make_unique<PermissionPromptBridge>(owner_, delegate);
   }
 
-  void NavigationStateChanged(content::WebContents* source,
-                              content::InvalidateTypes changed_flags) override {
-    [owner_.delegate webContentsDidUpdate:owner_];
-    [owner_.window tabDidUpdate:owner_];
+  // The page's title, URL, loading state, history, sound, security state,
+  // favicon or renderer may have changed.
+  void ReportUpdate() { [owner_.delegate webContentsDidUpdate:owner_]; }
+
+  void DidStartLoading() override { ReportUpdate(); }
+  void DidStopLoading() override { ReportUpdate(); }
+  void DidStartNavigation(content::NavigationHandle* handle) override {
+    ReportUpdate();
+  }
+  void TitleWasSet(content::NavigationEntry* entry) override { ReportUpdate(); }
+  void NavigationEntryChanged(
+      const content::EntryChangedDetails& change_details) override {
+    ReportUpdate();
+  }
+  void NavigationEntriesDeleted() override { ReportUpdate(); }
+  void NavigationListPruned(
+      const content::PrunedDetails& pruned_details) override {
+    ReportUpdate();
+  }
+  void OnAudioStateChanged(bool audible) override { ReportUpdate(); }
+  void DidUpdateAudioMutingState(bool muted) override { ReportUpdate(); }
+  void DidChangeVisibleSecurityState() override { ReportUpdate(); }
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override {
+    ReportUpdate();
   }
 
-  // Reported once the call returns, as the shell closes the web contents.
-  void CloseContents(content::WebContents* source) override {
-    if (![owner_.delegate
-            respondsToSelector:@selector(webContentsDidRequestClose:)]) {
-      return;
-    }
-    __weak ECWebContents* owner = owner_;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          [owner.delegate webContentsDidRequestClose:owner];
-        }));
-  }
-
-  void ActivateContents(content::WebContents* contents) override {
-    if ([owner_.delegate
-            respondsToSelector:@selector(webContentsDidRequestActivation:)]) {
-      [owner_.delegate webContentsDidRequestActivation:owner_];
-    }
-  }
-
-  // As Chrome's browser windows do; without these the page cannot enter it.
-  content::PictureInPictureResult EnterPictureInPicture(
-      content::WebContents* web_contents) override {
-    return PictureInPictureWindowManager::GetInstance()
-        ->EnterVideoPictureInPicture(web_contents);
-  }
-
-  void ExitPictureInPicture() override {
-    PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
-  }
-
-  // Element full screen. Content reads the state back within the request to
-  // grant it to the page, so it changes before the shell hears of it.
-  bool CanEnterFullscreenModeForTab(
-      content::RenderFrameHost* requesting_frame) override {
-    return [owner_.delegate
-        respondsToSelector:@selector(webContents:didEnterFullscreenForOrigin:)];
-  }
-
-  void EnterFullscreenModeForTab(
-      content::RenderFrameHost* requesting_frame,
-      const blink::mojom::FullscreenOptions& options) override {
-    fullscreen_ = true;
-    NSURL* origin = net::NSURLWithGURL(
-        requesting_frame->GetLastCommittedOrigin().GetURL());
-    __weak ECWebContents* owner = owner_;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          if (owner.contents && owner.contents->IsFullscreen()) {
-            [owner.delegate webContents:owner
-                didEnterFullscreenForOrigin:origin];
-          }
-        }));
-  }
-
-  void ExitFullscreenModeForTab(content::WebContents* source) override {
-    fullscreen_ = false;
-    __weak ECWebContents* owner = owner_;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(^{
-          if (owner.contents) {
-            [owner.delegate webContentsDidExitFullscreen:owner];
-          }
-        }));
-  }
-
-  bool IsFullscreenForTabOrPending(
-      const content::WebContents* web_contents) override {
-    return fullscreen_;
-  }
-
-  content::FullscreenState GetFullscreenState(
-      const content::WebContents* web_contents) const override {
-    content::FullscreenState state;
-    state.target_mode = fullscreen_ ? content::FullscreenMode::kContent
-                                    : content::FullscreenMode::kWindowed;
-    return state;
+  // The favicon image arrives after its URL.
+  void OnFaviconUpdated(favicon::FaviconDriver* favicon_driver,
+                        NotificationIconType notification_icon_type,
+                        const GURL& icon_url,
+                        bool icon_url_changed,
+                        const gfx::Image& image) override {
+    ReportUpdate();
   }
 
   void MediaStartedPlaying(const MediaPlayerInfo& video_type,
@@ -438,12 +382,6 @@ class WebContentsDelegateBridge : public content::WebContentsDelegate,
         }));
   }
 
-  void LoadingStateChanged(content::WebContents* source,
-                           bool should_show_loading_ui) override {
-    [owner_.delegate webContentsDidUpdate:owner_];
-    [owner_.window tabDidUpdate:owner_];
-  }
-
   void LoadProgressChanged(double progress) override {
     if ([owner_.delegate respondsToSelector:@selector
                          (webContents:didChangeLoadProgress:)]) {
@@ -452,6 +390,7 @@ class WebContentsDelegateBridge : public content::WebContentsDelegate,
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
+    ReportUpdate();
     if (handle->HasCommitted() && handle->IsInPrimaryMainFrame() &&
         !handle->IsSameDocument() &&
         [owner_.delegate respondsToSelector:@selector
@@ -530,231 +469,224 @@ class WebContentsDelegateBridge : public content::WebContentsDelegate,
                : 0;
   }
 
-  // A reserved shortcut goes to the main menu before the renderer, as Chrome's
-  // tab and window shortcuts do, so a busy page cannot hold it. The menu may
-  // close the web contents, which deletes this bridge.
-  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
-      content::WebContents* source,
-      const input::NativeWebKeyboardEvent& event) override {
-    NSEvent* ns_event = event.os_event.Get();
-    if (event.GetType() != blink::WebInputEvent::Type::kRawKeyDown ||
-        !ns_event ||
-        ![owner_.delegate respondsToSelector:@selector
-                          (webContents:reservesKeyEquivalent:)] ||
-        ![owner_.delegate webContents:owner_ reservesKeyEquivalent:ns_event] ||
-        ![NSApp.mainMenu performKeyEquivalent:ns_event]) {
-      return content::KeyboardEventProcessingResult::NOT_HANDLED;
-    }
-    return content::KeyboardEventProcessingResult::HANDLED;
-  }
-
-  // Gives the shell's main menu the shortcuts the page did not handle.
-  bool HandleKeyboardEvent(content::WebContents* source,
-                           const input::NativeWebKeyboardEvent& event) override {
-    return event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
-           [NSApp.mainMenu performKeyEquivalent:event.os_event.Get()];
-  }
-
-  content::WebContents* OpenURLFromTab(
-      content::WebContents* source,
-      const content::OpenURLParams& params,
-      base::OnceCallback<void(content::NavigationHandle&)>
-          navigation_handle_callback) override {
-    if (params.disposition != WindowOpenDisposition::CURRENT_TAB) {
-      [owner_ requestNewWindowWithURL:params.url
-                          disposition:params.disposition
-                          userGesture:params.user_gesture];
-      return nullptr;
-    }
-    base::WeakPtr<content::NavigationHandle> handle =
-        source->GetController().LoadURLWithParams(
-            content::NavigationController::LoadURLParams(params));
-    if (handle && navigation_handle_callback) {
-      std::move(navigation_handle_callback).Run(*handle);
-    }
-    return source;
-  }
-
-  bool IsWebContentsCreationOverridden(
-      content::RenderFrameHost* opener,
-      content::SiteInstance* source_site_instance,
-      content::mojom::WindowContainerType window_container_type,
-      const GURL& opener_url,
-      const std::string& frame_name,
-      const GURL& target_url) override {
-    return true;
-  }
-
-  content::WebContents* CreateCustomWebContents(
-      content::RenderFrameHost* opener,
-      content::SiteInstance* source_site_instance,
-      bool is_new_browsing_instance,
-      const GURL& opener_url,
-      const std::string& frame_name,
-      const GURL& target_url,
-      WindowOpenDisposition disposition,
-      const blink::mojom::WindowFeatures& window_features,
-      const content::StoragePartitionConfig& partition_config,
-      content::SessionStorageNamespaceHandle* session_storage_namespace)
-      override {
-    [owner_ requestNewWindowWithURL:target_url
-                        disposition:disposition
-                        userGesture:opener && opener->HasTransientUserActivation()];
-    return nullptr;
-  }
-
-  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
-      content::WebContents* source) override {
-    return [owner_.delegate
-               respondsToSelector:@selector
-               (webContents:runJavaScriptDialog:message:defaultText:
-                   completionHandler:)]
-               ? this
-               : nullptr;
-  }
-
-  // ECJavaScriptDialogType matches content::JavaScriptDialogType.
-  void RunJavaScriptDialog(content::WebContents* web_contents,
-                           content::RenderFrameHost* render_frame_host,
-                           content::JavaScriptDialogType dialog_type,
-                           const std::u16string& message_text,
-                           const std::u16string& default_prompt_text,
-                           DialogClosedCallback callback,
-                           bool* did_suppress_message) override {
-    RunDialog(static_cast<ECJavaScriptDialogType>(dialog_type), message_text,
-              default_prompt_text, std::move(callback));
-  }
-
-  void RunBeforeUnloadDialog(content::WebContents* web_contents,
-                             content::RenderFrameHost* render_frame_host,
-                             bool is_reload,
-                             DialogClosedCallback callback) override {
-    RunDialog(ECJavaScriptDialogTypeBeforeUnload, std::u16string(),
-              std::u16string(), std::move(callback));
-  }
-
-  void CancelDialogs(content::WebContents* web_contents,
-                     bool reset_state) override {
-    if (dialog_callback_ && *dialog_callback_) {
-      std::move(*dialog_callback_).Run(false, std::u16string());
-    }
-  }
-
-  void RunFileChooser(content::RenderFrameHost* render_frame_host,
-                      scoped_refptr<content::FileSelectListener> listener,
-                      const blink::mojom::FileChooserParams& params) override {
-    using Mode = blink::mojom::FileChooserParams::Mode;
-    if (![owner_.delegate
-            respondsToSelector:@selector
-            (webContents:runFileChooserWithAcceptTypes:allowsMultiple:
-                directory:completionHandler:)]) {
-      listener->FileSelectionCanceled();
-      return;
-    }
-    NSMutableArray<NSString*>* acceptTypes = [NSMutableArray array];
-    for (const std::u16string& type : params.accept_types) {
-      [acceptTypes addObject:base::SysUTF16ToNSString(type)];
-    }
-    Mode mode = params.mode;
-    base::WeakPtr<content::WebContents> contents =
-        content::WebContents::FromRenderFrameHost(render_frame_host)
-            ->GetWeakPtr();
-    [owner_.delegate webContents:owner_
-        runFileChooserWithAcceptTypes:acceptTypes
-                       allowsMultiple:mode == Mode::kOpenMultiple
-                            directory:mode == Mode::kUploadFolder
-                    completionHandler:^(NSArray<NSURL*>* fileURLs) {
-                      if (!fileURLs.count || !contents) {
-                        listener->FileSelectionCanceled();
-                        return;
-                      }
-                      if (mode == Mode::kUploadFolder) {
-                        FileSelectHelper::EnumerateDirectory(
-                            contents.get(), listener,
-                            base::apple::NSURLToFilePath(fileURLs[0]));
-                        return;
-                      }
-                      std::vector<blink::mojom::FileChooserFileInfoPtr> files;
-                      for (NSURL* url in fileURLs) {
-                        files.push_back(
-                            blink::mojom::FileChooserFileInfo::NewNativeFile(
-                                blink::mojom::NativeFileInfo::New(
-                                    base::apple::NSURLToFilePath(url),
-                                    std::u16string(),
-                                    std::vector<std::u16string>())));
-                      }
-                      listener->FileSelected(std::move(files),
-                                             base::FilePath(), mode);
-                    }];
-  }
-
-  void FindReply(content::WebContents* source,
-                 int request_id,
-                 int number_of_matches,
-                 const gfx::Rect& selection_rect,
-                 int active_match_ordinal,
-                 bool final_update) override {
-    find_in_page::FindTabHelper* helper =
-        find_in_page::FindTabHelper::FromWebContents(source);
-    helper->HandleFindReply(request_id, number_of_matches, selection_rect,
-                            active_match_ordinal, final_update);
+  // find_in_page::FindResultObserver:
+  void OnFindResultAvailable(content::WebContents* web_contents) override {
     if ([owner_.delegate respondsToSelector:@selector
                          (webContents:didFindMatches:activeMatch:)]) {
       const find_in_page::FindNotificationDetails& result =
-          helper->find_result();
+          find_in_page::FindTabHelper::FromWebContents(web_contents)
+              ->find_result();
       [owner_.delegate webContents:owner_
                     didFindMatches:result.number_of_matches()
                        activeMatch:std::max(0, result.active_match_ordinal())];
     }
   }
 
-  bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
-                         const content::ContextMenuParams& params) override {
-    if (![owner_.delegate
-            respondsToSelector:@selector(webContents:showContextMenu:)]) {
-      return false;
-    }
-    [owner_.delegate
-            webContents:owner_
-        showContextMenu:[[ECContextMenu alloc] initWithFrame:render_frame_host
-                                                      params:params]];
-    return true;
-  }
-
  private:
-  void RunDialog(ECJavaScriptDialogType type,
-                 const std::u16string& message,
-                 const std::u16string& default_text,
-                 DialogClosedCallback callback) {
-    // Shared with the completion handler, which CancelDialogs() may preempt.
-    auto shared = std::make_shared<DialogClosedCallback>(std::move(callback));
-    dialog_callback_ = shared;
-    [owner_.delegate webContents:owner_
-             runJavaScriptDialog:type
-                         message:base::SysUTF16ToNSString(message)
-                     defaultText:base::SysUTF16ToNSString(default_text)
-               completionHandler:^(BOOL accepted, NSString* text) {
-                 if (*shared) {
-                   std::move(*shared).Run(accepted,
-                                          base::SysNSStringToUTF16(text));
-                 }
-               }];
-  }
-
-  std::shared_ptr<DialogClosedCallback> dialog_callback_;
   NSEventModifierFlags last_modifier_flags_ = 0;
   base::TimeTicks last_interaction_;
-  bool fullscreen_ = false;
   __weak ECWebContents* owner_;
   base::WeakPtrFactory<WebContentsDelegateBridge> weak_factory_{this};
 };
 
-// Finds the ECWebContents of a web contents.
+// A tab's alert, confirm or prompt, asked of the web contents' delegate, in
+// place of Chrome's Views dialog. It deletes itself once answered or
+// withdrawn.
+class TabModalDialog : public javascript_dialogs::TabModalDialogView {
+ public:
+  static base::WeakPtr<TabModalDialogView> Run(
+      ECWebContents* owner,
+      content::JavaScriptDialogType type,
+      const std::u16string& message,
+      const std::u16string& default_text,
+      content::JavaScriptDialogManager::DialogClosedCallback callback) {
+    auto* dialog = new TabModalDialog(owner, std::move(callback));
+    base::WeakPtr<TabModalDialogView> weak = dialog->weak_factory_.GetWeakPtr();
+    base::WeakPtr<TabModalDialog> weak_dialog =
+        dialog->weak_factory_.GetWeakPtr();
+    // ECJavaScriptDialogType matches content::JavaScriptDialogType.
+    [owner.delegate webContents:owner
+            runJavaScriptDialog:static_cast<ECJavaScriptDialogType>(type)
+                        message:base::SysUTF16ToNSString(message)
+                    defaultText:base::SysUTF16ToNSString(default_text)
+              completionHandler:^(BOOL accepted, NSString* text) {
+                if (weak_dialog) {
+                  weak_dialog->Answer(accepted,
+                                      base::SysNSStringToUTF16(text));
+                }
+              }];
+    return weak;
+  }
+
+  void CloseDialogWithoutCallback() override {
+    if ([owner_.delegate respondsToSelector:@selector
+                         (webContentsDidDismissJavaScriptDialog:)]) {
+      [owner_.delegate webContentsDidDismissJavaScriptDialog:owner_];
+    }
+    delete this;
+  }
+
+  std::u16string GetUserInput() override { return input_; }
+
+ private:
+  TabModalDialog(
+      ECWebContents* owner,
+      content::JavaScriptDialogManager::DialogClosedCallback callback)
+      : owner_(owner), callback_(std::move(callback)) {}
+  ~TabModalDialog() override = default;
+
+  // The callback is the manager's: it answers the page only while its weak
+  // pointer to this dialog is live, and deletes nothing.
+  void Answer(bool accepted, const std::u16string& text) {
+    input_ = text;
+    std::move(callback_).Run(accepted, text);
+    delete this;
+  }
+
+  __weak ECWebContents* owner_;
+  content::JavaScriptDialogManager::DialogClosedCallback callback_;
+  std::u16string input_;
+  base::WeakPtrFactory<TabModalDialog> weak_factory_{this};
+};
+
+// TabModalDialogManager's delegate for EngineCore's tabs (patches/0026).
+// Every dialog goes to the shell, as before the tabs were in browsers: a
+// background tab's dialog is not held back, since the shell decides what to
+// show.
+class JavaScriptDialogDelegate
+    : public javascript_dialogs::TabModalDialogManagerDelegate {
+ public:
+  explicit JavaScriptDialogDelegate(content::WebContents* contents)
+      : contents_(contents) {}
+
+  base::WeakPtr<javascript_dialogs::TabModalDialogView> CreateNewDialog(
+      content::WebContents* alerting_web_contents,
+      const std::u16string& title,
+      content::JavaScriptDialogType dialog_type,
+      const std::u16string& message_text,
+      const std::u16string& default_prompt_text,
+      content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
+      base::OnceClosure dialog_closed_callback) override {
+    ECWebContents* owner = [ECWebContents fromContents:contents_];
+    if (![owner.delegate
+            respondsToSelector:@selector
+            (webContents:runJavaScriptDialog:message:defaultText:
+                completionHandler:)]) {
+      std::move(dialog_callback).Run(false, std::u16string());
+      return nullptr;
+    }
+    return TabModalDialog::Run(owner, dialog_type, message_text,
+                               default_prompt_text, std::move(dialog_callback));
+  }
+
+  void WillRunDialog() override {}
+  void DidCloseDialog() override {}
+  void SetTabNeedsAttention(bool attention) override {}
+  bool IsWebContentsForemost() override { return true; }
+  bool IsApp() override { return false; }
+  bool CanShowModalUI() override { return true; }
+
+ private:
+  const raw_ptr<content::WebContents> contents_;
+};
+
+// Chrome's app-modal dialogs, which leave-page confirmations always use and
+// which pages outside tabs (an extension's) use for every dialog. A web
+// contents the bridge wrapped asks its delegate; any other gets Chrome's own
+// dialog, as before.
+class AppModalDialog : public javascript_dialogs::AppModalDialogView {
+ public:
+  explicit AppModalDialog(
+      std::unique_ptr<javascript_dialogs::AppModalDialogController> controller)
+      : controller_(std::move(controller)) {}
+
+  void ShowAppModalDialog() override {
+    showing_ = true;
+    ECWebContents* owner =
+        [ECWebContents fromContents:controller_->web_contents()];
+    // Without the method, alerts and leave-page confirmations go ahead, and
+    // confirms and prompts are declined.
+    if (![owner.delegate
+            respondsToSelector:@selector
+            (webContents:runJavaScriptDialog:message:defaultText:
+                completionHandler:)]) {
+      bool proceeds = controller_->is_before_unload_dialog() ||
+                      controller_->javascript_dialog_type() ==
+                          content::JAVASCRIPT_DIALOG_TYPE_ALERT;
+      Finish(proceeds, std::u16string());
+      return;
+    }
+    ECJavaScriptDialogType type =
+        controller_->is_before_unload_dialog()
+            ? ECJavaScriptDialogTypeBeforeUnload
+            : static_cast<ECJavaScriptDialogType>(
+                  controller_->javascript_dialog_type());
+    base::WeakPtr<AppModalDialog> weak_dialog = weak_factory_.GetWeakPtr();
+    [owner.delegate webContents:owner
+            runJavaScriptDialog:type
+                        message:controller_->is_before_unload_dialog()
+                                    ? @""
+                                    : base::SysUTF16ToNSString(
+                                          controller_->message_text())
+                    defaultText:base::SysUTF16ToNSString(
+                                    controller_->default_prompt_text())
+              completionHandler:^(BOOL accepted, NSString* text) {
+                if (weak_dialog) {
+                  weak_dialog->Finish(accepted,
+                                      base::SysNSStringToUTF16(text));
+                }
+              }];
+  }
+
+  void ActivateAppModalDialog() override {}
+
+  // The manager withdrew the dialog; it expects OnClose before this returns.
+  void CloseAppModalDialog() override {
+    ECWebContents* owner =
+        [ECWebContents fromContents:controller_->web_contents()];
+    if ([owner.delegate respondsToSelector:@selector
+                        (webContentsDidDismissJavaScriptDialog:)]) {
+      [owner.delegate webContentsDidDismissJavaScriptDialog:owner];
+    }
+    controller_->OnClose();
+    delete this;
+  }
+
+  void AcceptAppModalDialog() override {
+    Finish(true, controller_->default_prompt_text());
+  }
+
+  void CancelAppModalDialog() override { Finish(false, std::u16string()); }
+
+  bool IsShowing() const override { return showing_; }
+
+ private:
+  ~AppModalDialog() override = default;
+
+  void Finish(bool accepted, const std::u16string& text) {
+    accepted ? controller_->OnAccept(text, /*suppress_js_messages=*/false)
+             : controller_->OnCancel(/*suppress_js_messages=*/false);
+    delete this;
+  }
+
+  std::unique_ptr<javascript_dialogs::AppModalDialogController> controller_;
+  bool showing_ = false;
+  base::WeakPtrFactory<AppModalDialog> weak_factory_{this};
+};
+
+// Finds the ECWebContents of a web contents. It keeps a wrapper the bridge
+// made for Chrome alive as long as the web contents, and lets a wrapper the
+// shell made go when the shell does.
 class Owner : public base::SupportsUserData::Data {
  public:
   static constexpr char kKey[] = "ECWebContents";
-  explicit Owner(ECWebContents* owner) : owner_(owner) {}
+  Owner(ECWebContents* owner, bool keeps) : owner_(owner) {
+    if (keeps) {
+      kept_ = owner;
+    }
+  }
   __weak ECWebContents* owner_;
+  ECWebContents* kept_;
 };
 
 // Asks for a new window instead of following a link to another site, for
@@ -784,7 +716,7 @@ class OtherSiteLinkThrottle : public content::NavigationThrottle {
     ECWebContents* owner =
         [ECWebContents fromContents:navigation_handle()->GetWebContents()];
     [owner requestNewWindowWithURL:navigation_handle()->GetURL()
-                       disposition:WindowOpenDisposition::NEW_WINDOW
+                       disposition:WindowOpenDisposition::kNewWindow
                        userGesture:navigation_handle()->HasUserGesture()];
     return CANCEL_AND_IGNORE;
   }
@@ -1203,16 +1135,21 @@ void OfferToSaveCard(
 @implementation ECWebContents {
   ECBrowserContext* _context;
   std::unique_ptr<WebContentsDelegateBridge> _bridge;
-  std::unique_ptr<content::WebContents> _contents;
+  // Owned by its tab, in the strip of one of the context's browsers, or by
+  // this once quitting has destroyed the browsers.
+  raw_ptr<content::WebContents> _contents;
+  std::unique_ptr<content::WebContents> _keptContents;
+  BOOL _attached;
   // The main-world scripts and message objects, made on first use.
   std::unique_ptr<js_injection::JsCommunicationHost> _scriptHost;
+  NSMutableArray<NSString*>* _documentStartScripts;
+  NSMutableArray<NSString*>* _messageObjectNames;
   // Kept past close, so the view outlives the web contents, detached and
   // empty.
   NSView* _view;
 }
 
 @synthesize delegate = _delegate;
-@synthesize window = _window;
 @synthesize opensLinksToOtherSitesInNewWindow =
     _opensLinksToOtherSitesInNewWindow;
 
@@ -1233,36 +1170,93 @@ void OfferToSaveCard(
 }
 
 - (content::WebContents*)contents {
-  return _contents.get();
+  return _contents;
 }
 
-- (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+- (ECBrowserContext*)browserContext {
+  return _context;
+}
+
+- (instancetype)initWithContext:(ECBrowserContext*)context
+                       contents:(content::WebContents*)contents
+                          keeps:(BOOL)keeps {
   if ((self = [super init])) {
     _context = context;
+    _contents = contents;
+    _documentStartScripts = [NSMutableArray array];
+    _messageObjectNames = [NSMutableArray array];
     _bridge = std::make_unique<WebContentsDelegateBridge>(self);
-    _contents = content::WebContents::Create(
-        content::WebContents::CreateParams(context.profile));
-    _contents->SetUserData(Owner::kKey, std::make_unique<Owner>(self));
-    EngineCoreTabHelpers::Attach(_contents.get());
-    // The manager's only seam for a prompt other than Chrome's bubble.
-    permissions::PermissionRequestManager::FromWebContents(_contents.get())
-        ->set_view_factory_for_testing(base::BindRepeating(
-            &WebContentsDelegateBridge::CreatePermissionPrompt,
-            base::Unretained(_bridge.get())));
-    // History records only tabs of Chrome's browser windows otherwise. An
-    // incognito tab has no history helper (TabHelpers skips it).
-    if (!context.profile->IsOffTheRecord()) {
-      HistoryTabHelper::FromWebContents(_contents.get())
-          ->SetForceEligibleTabForTesting(true);
-    }
+    _contents->SetUserData(Owner::kKey, std::make_unique<Owner>(self, keeps));
     [context.webContents addObject:self];
     _view = _contents->GetNativeView().GetNativeNSView();
-    _contents->SetDelegate(_bridge.get());
-    _bridge->Observe(_contents.get());
-    zoom::ZoomController::FromWebContents(_contents.get())
-        ->AddObserver(_bridge.get());
+    _bridge->Observe(_contents);
   }
   return self;
+}
+
+// A page in the context's hidden window until the shell puts it in one of
+// its windows.
+- (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+  std::unique_ptr<content::WebContents> contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(context.profile));
+  content::WebContents* raw = contents.get();
+  if ((self = [self initWithContext:context contents:raw keeps:NO])) {
+    [context.hiddenWindow appendContents:std::move(contents)];
+    [self attachToTab];
+  }
+  return self;
+}
+
++ (ECWebContents*)wrapContents:(content::WebContents*)contents
+                        opener:(ECWebContents*)opener
+                       context:(ECBrowserContext*)context {
+  ECWebContents* tab = [[ECWebContents alloc] initWithContext:context
+                                                     contents:contents
+                                                        keeps:YES];
+  if (opener) {
+    tab.delegate = opener.delegate;
+    for (NSString* script in opener->_documentStartScripts) {
+      [tab addDocumentStartScript:script];
+    }
+    for (NSString* name in opener->_messageObjectNames) {
+      [tab addMessageObjectNamed:name];
+    }
+  }
+  return tab;
+}
+
+// The tab's features exist once it is a tab. Memory pressure discards no
+// tab, as before the tabs were in browsers: a discard replaces the web
+// contents and the view the shell shows.
+- (void)attachToTab {
+  if (_attached || !_contents) {
+    return;
+  }
+  _attached = YES;
+  // The manager's only seam for a prompt other than Chrome's bubble.
+  permissions::PermissionRequestManager::FromWebContents(_contents)
+      ->set_view_factory_for_testing(base::BindRepeating(
+          &WebContentsDelegateBridge::CreatePermissionPrompt,
+          base::Unretained(_bridge.get())));
+  zoom::ZoomController::FromWebContents(_contents)->AddObserver(_bridge.get());
+  find_in_page::FindTabHelper::FromWebContents(_contents)->AddObserver(
+      _bridge.get());
+  favicon::ContentFaviconDriver::FromWebContents(_contents)->AddObserver(
+      _bridge.get());
+  resource_coordinator::TabLifecycleUnitExternal::FromWebContents(_contents)
+      ->SetAutoDiscardable(false);
+}
+
+- (ECWindow*)window {
+  if (!_contents) {
+    return nil;
+  }
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(_contents);
+  EngineBrowserWindow* window =
+      tab ? EngineBrowserWindow::From(tab->GetBrowserWindowInterface())
+          : nullptr;
+  return window && !window->hidden() ? window->owner() : nil;
 }
 
 // A web contents the shell let go of without closing it closes here, so
@@ -1600,10 +1594,13 @@ void OfferToSaveCard(
   return _scriptHost.get();
 }
 
+// A script added before is not added again, so a page Chrome made with its
+// opener's scripts takes the shell's setup unchanged.
 - (void)addDocumentStartScript:(NSString*)script {
-  if (!_contents) {
+  if (!_contents || [_documentStartScripts containsObject:script]) {
     return;
   }
+  [_documentStartScripts addObject:script];
   [self scriptHost]->AddPersistentJavaScript(
       base::SysNSStringToUTF16(script),
       js_injection::mojom::DocumentInjectionTime::kDocumentStart, {"*"},
@@ -1611,9 +1608,10 @@ void OfferToSaveCard(
 }
 
 - (void)addMessageObjectNamed:(NSString*)name {
-  if (!_contents) {
+  if (!_contents || [_messageObjectNames containsObject:name]) {
     return;
   }
+  [_messageObjectNames addObject:name];
   [self scriptHost]->AddWebMessageHostFactory(
       std::make_unique<MessageHostFactory>(self, name),
       base::SysNSStringToUTF16(name), {"*"},
@@ -1726,11 +1724,11 @@ void OfferToSaveCard(
                     disposition:(WindowOpenDisposition)disposition
                     userGesture:(BOOL)userGesture {
   ECWindowOpenDisposition kind = ECWindowOpenDispositionNewForegroundTab;
-  if (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) {
+  if (disposition == WindowOpenDisposition::kNewBackgroundTab) {
     kind = ECWindowOpenDispositionNewBackgroundTab;
-  } else if (disposition == WindowOpenDisposition::NEW_WINDOW) {
+  } else if (disposition == WindowOpenDisposition::kNewWindow) {
     kind = ECWindowOpenDispositionNewWindow;
-  } else if (disposition == WindowOpenDisposition::NEW_POPUP) {
+  } else if (disposition == WindowOpenDisposition::kNewPopup) {
     kind = ECWindowOpenDispositionNewPopup;
   }
   NSURL* URL = net::NSURLWithGURL(url);
@@ -1838,23 +1836,142 @@ void OfferToSaveCard(
   }
 }
 
-// Detaches the bridge before destroying the web contents: destruction
-// reports navigation state changes and observer callbacks, which must reach
-// neither the shell nor a window.
+// Detaches the bridge before the web contents goes: destruction reports
+// navigation state changes and observer callbacks, which must not reach the
+// shell.
+- (void)detach {
+  [_view removeFromSuperview];
+  _bridge->Observe(nullptr);
+  // A kept web contents may have lost the helpers with its tab.
+  if (_attached) {
+    if (auto* zoom = zoom::ZoomController::FromWebContents(_contents)) {
+      zoom->RemoveObserver(_bridge.get());
+    }
+    if (auto* find = find_in_page::FindTabHelper::FromWebContents(_contents)) {
+      find->RemoveObserver(_bridge.get());
+    }
+    if (auto* favicon =
+            favicon::ContentFaviconDriver::FromWebContents(_contents)) {
+      favicon->RemoveObserver(_bridge.get());
+    }
+  }
+  _scriptHost.reset();
+  _contents = nullptr;
+  _bridge.reset();
+}
+
+// Deletes the tab, with no unload handlers and no recently closed entry, as
+// before the tabs were in browsers.
 - (void)close {
   // Closing the context may have closed it already.
   if (!_contents) {
     return;
   }
-  [_window tabWillClose:self];
-  [_view removeFromSuperview];
-  _contents->SetDelegate(nullptr);
-  _bridge->Observe(nullptr);
-  zoom::ZoomController::FromWebContents(_contents.get())
-      ->RemoveObserver(_bridge.get());
-  _scriptHost.reset();
-  _contents.reset();
-  _bridge.reset();
+  content::WebContents* contents = _contents;
+  [self detach];
+  if (_keptContents) {
+    _keptContents.reset();
+    return;
+  }
+  [ECWindow deleteContents:contents];
+}
+
+- (void)keepContents:(std::unique_ptr<content::WebContents>)contents {
+  _keptContents = std::move(contents);
+}
+
+- (void)tabWillBeDeleted {
+  if (!_contents) {
+    return;
+  }
+  [self detach];
+  __weak ECWebContents* weakSelf = self;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        ECWebContents* tab = weakSelf;
+        if ([tab.delegate respondsToSelector:@selector(webContentsDidClose:)]) {
+          [tab.delegate webContentsDidClose:tab];
+        }
+      }));
+}
+
++ (BOOL)performUnhandledKeyEvent:(const input::NativeWebKeyboardEvent&)event {
+  return event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
+         [NSApp.mainMenu performKeyEquivalent:event.os_event.Get()];
+}
+
+// A reserved shortcut goes to the main menu before the renderer, as Chrome's
+// tab and window shortcuts do, so a busy page cannot hold it. The menu may
+// close the web contents.
+- (BOOL)reservesKeyEvent:(const input::NativeWebKeyboardEvent&)event {
+  NSEvent* ns_event = event.os_event.Get();
+  return event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
+         ns_event &&
+         [_delegate respondsToSelector:@selector
+                    (webContents:reservesKeyEquivalent:)] &&
+         [_delegate webContents:self reservesKeyEquivalent:ns_event] &&
+         [NSApp.mainMenu performKeyEquivalent:ns_event];
+}
+
+- (BOOL)showContextMenuForFrame:(content::RenderFrameHost&)frame
+                         params:(const content::ContextMenuParams&)params {
+  if (![_delegate respondsToSelector:@selector(webContents:showContextMenu:)]) {
+    return NO;
+  }
+  [_delegate webContents:self
+         showContextMenu:[[ECContextMenu alloc] initWithFrame:frame
+                                                       params:params]];
+  return YES;
+}
+
+- (void)updateTargetURL:(const GURL&)url {
+  if ([_delegate
+          respondsToSelector:@selector(webContents:didUpdateTargetURL:)]) {
+    [_delegate webContents:self
+        didUpdateTargetURL:url.is_empty() ? nil : net::NSURLWithGURL(url)];
+  }
+}
+
+// A link that wants a new tab or window asks the shell, which opens it from
+// the click's modifier keys. Chrome places the rest (saving a link, a tab of
+// an incognito window).
+- (BOOL)openURL:(const content::OpenURLParams&)params {
+  using Disposition = WindowOpenDisposition;
+  Disposition disposition = params.disposition;
+  if (!_contents ||
+      (disposition != Disposition::kNewForegroundTab &&
+       disposition != Disposition::kNewBackgroundTab &&
+       disposition != Disposition::kNewWindow &&
+       disposition != Disposition::kNewPopup)) {
+    return NO;
+  }
+  [self requestNewWindowWithURL:params.url
+                    disposition:disposition
+                    userGesture:params.user_gesture];
+  return YES;
+}
+
+- (void)didCreateContents:(content::WebContents*)contents {
+  if (_contents) {
+    [ECWebContents wrapContents:contents opener:self context:_context];
+  }
+}
+
+- (BOOL)takesFullscreen {
+  return _contents && [_delegate respondsToSelector:@selector
+                                 (webContents:didEnterFullscreenForOrigin:)];
+}
+
+- (void)didEnterFullscreenForOrigin:(NSURL*)origin {
+  if (_contents && _contents->IsFullscreen()) {
+    [_delegate webContents:self didEnterFullscreenForOrigin:origin];
+  }
+}
+
+- (void)didExitFullscreen {
+  if (_contents) {
+    [_delegate webContentsDidExitFullscreen:self];
+  }
 }
 
 - (void)findString:(NSString*)string forward:(BOOL)forward {
@@ -2029,3 +2146,26 @@ void OfferToSaveCard(
 }
 
 @end
+
+void SetUpJavaScriptDialogs() {
+  tabs::TabFeatures::SetJavaScriptDialogDelegateFactory(base::BindRepeating(
+      [](content::WebContents* contents)
+          -> std::unique_ptr<javascript_dialogs::TabModalDialogManagerDelegate> {
+        return std::make_unique<JavaScriptDialogDelegate>(contents);
+      }));
+  javascript_dialogs::AppModalDialogManager* manager =
+      javascript_dialogs::AppModalDialogManager::GetInstance();
+  javascript_dialogs::AppModalDialogManager::AppModalViewFactory chrome_factory =
+      *manager->view_factory();
+  manager->SetNativeDialogFactory(base::BindRepeating(
+      [](const javascript_dialogs::AppModalDialogManager::AppModalViewFactory&
+             chrome_factory,
+         std::unique_ptr<javascript_dialogs::AppModalDialogController>
+             controller) -> javascript_dialogs::AppModalDialogView* {
+        if (![ECWebContents fromContents:controller->web_contents()]) {
+          return chrome_factory.Run(std::move(controller));
+        }
+        return new AppModalDialog(std::move(controller));
+      },
+      chrome_factory));
+}

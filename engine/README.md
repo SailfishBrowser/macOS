@@ -1,18 +1,44 @@
 # EngineCore
 
 `EngineCore.framework` is Chromium's browser process, built from our fork of
-Chromium `156.0.8078.48` (`CHROMIUM_VERSION`), with a small Objective-C bridge
+Chromium `159.0.8154.34` (`CHROMIUM_VERSION`), with a small Objective-C bridge
 (`src/EngineCore.h`) that the Swift shell calls.
 
-## The cut: a `//chrome` embedder without browser windows
+## The cut: a `//chrome` embedder with its own browser windows
 
 We build Chrome's own framework target (`//chrome:chrome_framework`), renamed to
 `EngineCore`, with the bridge (`//engine_core`) linked in. The browser process
 runs Chrome's full startup (`ChromeMain`, `ChromeMainDelegate`,
 `ChromeBrowserMainParts`, `ProfileManager`, prefs, the extension system) and is
-started with `--no-startup-window`, so Chrome never creates a `Browser`, a tab
-strip or a Views browser window. The shell creates web contents directly with
-`content::WebContents::Create` against a Chrome `Profile`.
+started with `--no-startup-window`, so Chrome opens no window of its own.
+
+Each shell window (`ECWindow`: a space, a Little Sailfish window, a window
+Chrome opens for a page) owns a Chrome `Browser` whose `BrowserWindow` is
+EngineCore's `EngineBrowserWindow` (`src/ec_browser_window.mm`), made through
+an embedder factory (patches/0021). It has no Views: its geometry is the
+`NSWindow` showing its active tab, and every method that would show Chrome UI
+does nothing. Each page is a `tabs::TabModel` in its browser's tab strip, so
+Chrome's `TabFeatures` and `BrowserWindowFeatures` run as in Chrome. A page in
+no shell window is a tab of its context's hidden `Browser`, which is never
+shown and which extensions never see (patches/0030). DevTools windows stay
+Chrome's.
+
+```
+ECBrowserContext ── hidden ECWindow ── Browser (pages in no shell window)
+ECWindow ── Browser (TYPE_NORMAL, or a Chrome-opened TYPE_POPUP)
+              ├ BrowserWindow = EngineBrowserWindow (AppKit only)
+              ├ BrowserWindowFeatures (Chrome's) + EngineWindowFeatures
+              ├ BrowserWebContentsDelegate = every tab's WebContentsDelegate
+              └ TabStripModel ── TabModel ── WebContents ── ECWebContents
+```
+
+Chrome's UI is kept off by three mechanisms: the window has no Views, so
+every Views-only feature is skipped by Chrome's own checks; the window's
+methods that would show Chrome UI do nothing and it gives tabs no web-modal
+dialog host; and features with a switch are switched off (`ec_engine.mm`).
+Every browser is created with `omit_from_session_restore`, and Chrome's
+session and tab restore services are off (patches/0027): the shell keeps its
+own sessions.
 
 The alternative was a `content/`-based embedder in the style of `content_shell`
 plus `//extensions` (as in `extensions/shell`). That means writing our own
@@ -24,8 +50,8 @@ password manager, omnibox autocomplete and downloads UI services. Phase 5 needs
 those, so the `//chrome` cut is both less code now (a few hundred lines plus
 small patches) and the only one that keeps Chrome extensions in reach.
 
-The cost: Chrome's UI code is still linked (it is never instantiated), so the
-framework is the size of Chrome's. Removing it from the link would need deep
+The cost: Chrome's UI code is still linked (its Views are never
+instantiated), so the framework is the size of Chrome's. Removing it from the link would need deep
 patching of `//chrome/browser` and is not worth it.
 
 Upstream changes (`patches/`):
@@ -34,16 +60,11 @@ Upstream changes (`patches/`):
    of `libaperitif.dylib` and the web app shortcut copier).
 2. Link `//engine_core` into the framework and publish `Headers/` and
    `Modules/` so Swift can `import EngineCore`.
-3. Make the bridge a friend of `TabHelpers`, whose `AttachTabHelpers` is
-   private to Chrome's own tab owners.
 4. Return no permission prompt for a web contents without a browser window
-   (Chrome's Views bubble crashes without one). `ECWebContents` replace the
-   prompt factory, so this covers only web contents Chrome creates itself.
+   (Chrome's Views bubble crashes without one). EngineCore's tabs replace the
+   prompt factory, so this covers only pages in no browser.
 5. Make the default extension install dialog replaceable, so installs ask
    the shell instead of showing Chrome's Views dialog.
-6. Let `ExtensionTabUtil::GetTabById()` and a function's current window
-   accept a `WindowController` without a `BrowserWindowInterface`, which
-   the shell's windows are (see Extensions).
 7. Let the bridge add navigation throttles after Chrome's, for links to
    other sites (see Page UI).
 8. Start the macOS notification service when a page first shows a
@@ -58,46 +79,68 @@ Upstream changes (`patches/`):
    signed builds stop asking for it at every launch; the key of an existing
    Chromium item is carried over once.
 10. Cancel a passkey (WebAuthn) request that reaches a dialog step without a
-    web-modal host, so the page gets NotAllowedError instead of crashing the
-    browser.
+    web-modal dialog host, so the page gets NotAllowedError instead of
+    crashing the browser.
 11. Present macOS's passkey sheet on the tab's own window, which has no
     views widget.
 12. Replace the "Open <app>?" external protocol dialog with a callback that
     asks the embedder (see Page UI).
 13. Run EngineCore's main-world scripts and message objects in every frame,
     through `components/js_injection` (see Main-world scripts).
-14. Let `chrome.tabs.captureVisibleTab` find the active tab through a window
-    controller without a browser.
 15. Hand a local save card offer to the embedder through a callback in place
     of Chrome's save card bubble (see Page UI).
-16. Offer no "Save card for faster checkout" entry without a tab, since its
-    dialog needs one.
-17. Open autofill settings (payment methods, addresses) in a new tab when
-    there is no browser window.
+16. Offer no "Save card for faster checkout" entry without a web-modal
+    dialog host, since its dialog needs one.
 18. Register "Save security codes" off by default.
 19. Hide user-installed fonts from pages with `--hide-user-installed-fonts`
     (see User-installed fonts).
 20. Hand a passkey request that has no dialog host to macOS's passkey sheet
     when iCloud Keychain is available.
+21. Let the embedder create browser windows: `CreateBrowserWindow` asks an
+    embedder factory first, which makes every window but DevTools an
+    `EngineBrowserWindow`.
+22. Let the embedder add browser window features: one embedder object per
+    window, EngineCore's `SidePanelUI` for a window with no side panel.
+23. Give toasts only to windows that can show them (a Views or WebUI
+    window).
+24. Let the browser window handle a tab's context menu (the shell's menu).
+25. Tell the browser window about a hovered link.
+26. Let the embedder present a tab's JavaScript dialogs (a
+    `TabModalDialogManagerDelegate` factory in `TabFeatures`).
+27. Let the embedder turn off the session and tab restore services.
+28. Let the browser window answer repost and hung-page prompts, whose
+    Chrome dialogs are web-modal.
+29. Let the browser window open a tab's links that want a new tab or window
+    (the shell's new windows), and prepare a page a script opens before it
+    navigates.
+30. Let a browser window stay out of extension APIs (the hidden window).
+
+Patches 3 (tab helpers, removed from Chrome in 158), 6 (upstream in 159), 14
+and 17 (Chrome's own code works through the window's `Browser`) are gone.
 
 ## Tabs
 
-Every `ECWebContents` gets Chrome's tab helpers (`TabHelpers::AttachTabHelpers`,
-as `tabs::TabModel` does): session and favicon drivers, autofill and password
-manager clients, extension tab helpers (content scripts, `webNavigation`),
-find, permissions, translate, history, site engagement and the rest.
-`TabFeatures` is not created: it needs a `tabs::TabInterface` in a
-`BrowserWindowInterface` and is almost entirely Chrome UI (page actions, side
-panels, tab dialogs).
+Every `ECWebContents` is a tab, so Chrome's `TabFeatures` attach its tab
+helpers: session and favicon drivers, autofill and password manager clients,
+extension tab helpers (content scripts, `webNavigation`), find, permissions,
+translate, history, site engagement and the rest. A new web contents is a
+background tab of its context's hidden window until the shell puts it in an
+`ECWindow` (`tabs`), which moves the tab between strips as a drag between
+Chrome's windows does, and a tab the shell leaves out moves back to the hidden
+window. An incognito web contents gets no `HistoryTabHelper`, so it records
+nothing. Memory pressure discards no tab (each is not auto-discardable), as a
+discard would replace the web contents the shell shows.
 
-`HistoryTabHelper` records only web contents in Chrome's browser windows, so
-the bridge marks each `ECWebContents` as a tab (`SetForceEligibleTabForTesting`,
-its only seam) and their visits reach History. An incognito web contents
-gets no `HistoryTabHelper`, so it records nothing.
+The strip follows the shell: its order and active tab are the shell's. A tab
+strip may not change while it tells its observers of a change, so a call the
+shell makes from a delegate callback inside one (`tabs`, `activeTab`, `close`)
+is applied on a later task. When Chrome selects another tab itself (one it
+opened, the opener of a closed tab), the shell's choice is restored on a later
+task unless the shell chose that tab meanwhile.
 
-The helpers' UI looks up a browser window and shows nothing without one.
-The bridge hands the page UI below to the shell instead; the password save
-and translate bubbles still do not appear.
+The helpers' Views UI finds no Views in EngineCore's windows and shows
+nothing. The bridge hands the page UI below to the shell instead; the
+password save and translate bubbles still do not appear.
 
 ## Page UI
 
@@ -109,19 +152,28 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   decides requests; the bridge swaps its prompt factory
   (`set_view_factory_for_testing`, its only seam) for one that asks the
   shell. Allow and deny persist as content settings, as Chrome's bubble does.
-- JavaScript dialogs and leave-page confirmations: the bridge is the web
-  contents' `JavaScriptDialogManager`.
-- File chooser: the shell picks files; a folder upload is enumerated by
-  Chrome's `FileSelectHelper`.
-- Lifecycle: `close` detaches the delegate, the observer and the zoom
-  observer before destroying the web contents (destruction reports
-  navigation state changes), a web contents released without `close`
-  closes in `dealloc`, the accessors of a closed one return nil, empty or
-  NO, and its view stays, detached.
-- Closing: `window.close()` asks the shell to close the web contents, as
-  does a download from a web contents that has committed nothing (a new tab
-  that only downloaded), which the context closes as Chrome's
-  `DownloadUIController` closes such tabs of its tab strips.
+- JavaScript dialogs: a tab's `TabModalDialogManager` asks the bridge's
+  delegate (patches/0026), which asks the shell for every alert, confirm and
+  prompt, a background tab's too. Chrome withdraws a confirm or prompt when
+  its page navigates or is hidden, and the shell hears of it through
+  `webContentsDidDismissJavaScriptDialog:`. Leave-page confirmations, and the
+  dialogs of pages outside tabs, are Chrome's app-modal dialogs, whose view
+  factory the bridge replaces: a wrapped web contents asks the shell, any
+  other gets Chrome's own dialog.
+- File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
+  sheet on the page's window.
+- Lifecycle: `close` detaches the bridge's observers and deletes the tab
+  (`DetachAndDeleteWebContentsAt`), running no unload handlers and writing
+  no recently closed entry; a web contents released without `close` closes
+  in `dealloc`, the accessors of a closed one return nil, empty or NO, and
+  its view stays, detached. A page Chrome made (window.open()) is kept by its
+  web contents until it closes.
+- Closing: Chrome closes a tab itself on `window.close()`, an extension's
+  request through Chrome, and a download from a new tab that has committed
+  nothing (a tab that only downloaded; the context closes such a tab when it
+  is its window's only one, which Chrome's `DownloadUIController` leaves).
+  Unload handlers run as in Chrome, and the shell hears of the close
+  afterwards through `webContentsDidClose:`.
 - Find in page: `FindTabHelper` runs the find session and the bridge reports
   its results. `findString:` is the find field's path: a changed string
   starts a new search from the current match, an unchanged one keeps the
@@ -129,7 +181,8 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   clears the search; `findString:forward:` moves between matches.
   `scrollSelectionIntoView` reveals the selection from an isolated world in
   the focused frame, as Blink has no browser-side call for it.
-- Context menu: the shell builds its own menu from an `ECContextMenu`, the
+- Context menu: the browser window passes a right click to the shell
+  (patches/0024), which builds its own menu from an `ECContextMenu`, the
   click's link, image, selection and edit state. Its commands are Chrome's
   context menu commands on the frame clicked: save link or image (Chrome's
   download prompt), copy image, inspect (`DevToolsWindow`, in its own
@@ -138,9 +191,17 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   print (the system dialog, as with print preview disabled), translate
   (`TranslateManager`, as the menu item does), undo, redo and paste and
   match style. Opening a link in a new tab is the shell's own new tab.
-- New windows: a link with a target, a modified click or `window.open()`
-  asks the shell with Chrome's disposition (foreground or background tab,
-  window for a ⇧-click, popup). With `opensLinksToOtherSitesInNewWindow`, a
+- New windows: a link with a target or a modified click asks the shell with
+  Chrome's disposition (foreground or background tab, window for a ⇧-click,
+  popup) through the browser window (patches/0029), so the shell's own tab
+  carries the throttles and scripts from its first navigation. A script's
+  `window.open()` page keeps its opener: Chrome makes it, the bridge wraps it
+  before it navigates with the opener's delegate, scripts and message
+  objects, and Chrome places it as a tab of the same window or in a popup
+  window of its own (`browserContext:didOpenWindow:popup:`). The shell takes
+  it in through `window:didAddTab:atIndex:active:`. Chrome's popup blocker
+  drops popups opened without a user gesture. With
+  `opensLinksToOtherSitesInNewWindow`, a
   throttle (patches/0007) cancels a link click to another registrable
   domain and asks for a new window instead, so the shell can open such links
   in Peek from a pinned tab. `webContents:requestsNewWindowWithURL:disposition:modifierFlags:`
@@ -151,24 +212,26 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   Chrome's `BackForwardMenuModel`), nearest first, each with its index for
   `goToEntry:` (`GoToIndex`) and its offset for display; `loadProgress` and
   `webContents:didChangeLoadProgress:` are `WebContents::GetLoadProgress`.
-- Element full screen: the bridge implements the delegate calls Chrome's
-  `FullscreenController` answers for a tab (`CanEnterFullscreenModeForTab`,
-  `EnterFullscreenModeForTab`, `ExitFullscreenModeForTab`,
-  `IsFullscreenForTabOrPending`, `GetFullscreenState`) and keeps the state
-  per web contents. It changes inside the request, as content reads it back
-  there to grant the page full screen; the shell hears of the enter, with
-  the requesting frame's origin, and of the exit once the call returns, and
-  fills the screen with the view meanwhile. `exitFullscreenResizingView:`
+- Element full screen: Chrome's `FullscreenController` decides, and the
+  browser window is its `ExclusiveAccessContext`: the window is full screen
+  from `EnterFullscreen` to `ExitFullscreen`, and tells the controller the
+  transition ended once the call returns, when the shell hears of the enter,
+  with the requesting frame's origin, or of the exit, and fills the screen
+  with the view meanwhile. Esc leaves through Chrome's
+  `ExclusiveAccessManager`, and no exit bubble shows. Pointer lock and
+  keyboard lock are granted by Chrome's controllers, with no bubble.
+  `exitFullscreenResizingView:`
   is `WebContents::ExitFullscreen`: a shown page leaves with the resize the
   shell makes as it restores its layout, as Chrome's windows do, so it lays
   out once; a hidden one is told at once. Content also exits on a
   navigation, and drops
   full screen for security (`ForSecurityDropFullscreen`) through
-  `GetFullscreenState`. Without the delegate method requests are refused,
-  as before.
+  `GetFullscreenState`. Without the delegate method requests are refused
+  (the window offers no tab for exclusive access).
 - Shortcuts: a key press goes to the page first and to `NSApp.mainMenu` if
-  the page leaves it, unless the delegate reserves it
-  (`webContents:reservesKeyEquivalent:`, `PreHandleKeyboardEvent`), in
+  the page leaves it (the browser window's `HandleKeyboardEvent`), unless
+  the delegate reserves it (`webContents:reservesKeyEquivalent:`, the
+  window's `PreHandleKeyboardEvent`), in
   which case the menu performs it before the renderer sees it, as Chrome's
   tab and window shortcuts, so a busy page cannot hold it.
 - Zoom: `zoomPercent` and `webContentsDidChangeZoom:` read Chrome's
@@ -183,7 +246,15 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
 - Site info: the security level (`chrome_security_state`), the permissions
   the user allowed or blocked for the site (content settings, which the
   shell can change), a snapshot of the visible page, audio state and mute,
-  the selected text and the hovered link (`UpdateTargetURL`).
+  the selected text and the hovered link (patches/0025). Page state reaches
+  `webContentsDidUpdate:` from the web contents' observers (title, URL,
+  loading, history, sound, security state, a crashed renderer) and from the
+  favicon driver.
+- Prompts Chrome shows web-modal: a reload that would resend a form is
+  cancelled, a page that stops responding shows nothing (patches/0028), and
+  `getDisplayMedia()` is refused (`prefs::kScreenCaptureAllowed` off), as
+  content's defaults did. Camera and microphone requests reach the shell's
+  permission prompt.
 - Downloads: Chrome's `DownloadManager` and its delegate choose the path
   (`~/Downloads`) and the context reports every download to its
   `downloadDelegate`. Chrome's download bubble sets incognito profiles to
@@ -255,7 +326,7 @@ search that site. `faviconForPageURL:` gets a page's 16 pt favicon from
 
 ## History import
 
-Chrome 156 has no importer for other Chromium browsers or Safari's
+Chrome 159 has no importer for other Chromium browsers or Safari's
 History.db on the Mac (`chrome/utility/importer` keeps Firefox and Windows
 browsers; `user_data_importer` reads Safari's export archive). The shell
 reads the other browser's database (SQLite3 in Swift, testable without the
@@ -299,29 +370,22 @@ scripts, service workers, `webNavigation` and the rest. The bridge adds:
   bridge as its `ExtensionView`: it enables auto-resize and reports sizes,
   and `window.close()` closes it. The shell shows its view in a popover.
   Side panel actions do nothing.
-- Windows and tabs. `chrome.tabs` and `chrome.windows` read Chrome's tab
-  strips (`BrowserWindowInterface`, `TabListInterface`, `tabs::TabInterface`)
-  and their events come from `TabsEventRouter` observing those. Making the
-  shell's tabs look like those means implementing about 110 methods of
-  browser UI, and Chrome code would then treat them as Chrome tabs. Instead
-  the shell describes each window as an `ECWindow` (its tabs in order, the
-  active one, and whether it is focused). Each is a `WindowController` in
-  `WindowControllerList`, the list extension code searches for tabs and
-  windows by id, so `sendMessage`, `executeScript`, `scripting`, action
-  APIs with a tab id and `windows.get` find the shell's tabs (patches/0006).
-  `captureVisibleTab` takes the window's active tab the same way
-  (patches/0014).
-  Its `ui::BaseWindow` is the tabs' `NSWindow`. The functions that walk tab
-  strips are replaced (`ExtensionFunctionRegistry` keeps the last
-  registration): `tabs.query`, `get`, `getCurrent`, `create`, `update`
-  (URL, active) and `remove`, and `windows.getCurrent`, `getLastFocused`
-  and `getAll`. `create` and `remove`, and activating a tab, ask the
-  window's delegate. The window sends `tabs.onCreated`, `onRemoved`,
-  `onActivated` and `onUpdated` (status, URL, title, favicon) as the shell
-  changes it, scrubbed per extension as Chrome does, and focus changes
-  reach `windows.onFocusChanged`. Not supported: pinning, groups, moving,
-  `tabs.onMoved`, `onAttached`, `onDetached`, `onHighlighted`, and
-  `windows.create`, `remove` and `onCreated`.
+- Windows and tabs. Each `ECWindow` is a Chrome browser, so `chrome.tabs`
+  and `chrome.windows` read its tab strip, whose order and active tab are the
+  shell's, through Chrome's own functions, and `TabsEventRouter` and
+  `WindowsEventRouter` send their events (`tabs.onCreated`, `onUpdated`,
+  `onActivated`, `onMoved`, `onAttached`, `onDetached`, `onRemoved`,
+  `windows.onCreated`, `onRemoved`, `onFocusChanged`) as the shell changes
+  them. The context's hidden window is never seen (patches/0030): a tab
+  moving into it is detached, and one moving out of it attached. The
+  functions that would change the shell's windows are replaced
+  (`ExtensionFunctionRegistry` keeps the last registration): `tabs.create`,
+  `update` (URL, active) and `remove` ask the window's delegate, and
+  `tabs.move`, `group`, `ungroup`, `highlight`, `duplicate` and `discard`,
+  and `windows.create`, `update` and `remove` answer that they are not
+  supported. `captureVisibleTab` takes the window's active tab. Not
+  supported either: pinning, groups and `chrome.sessions` (the session
+  services are off).
 
 ## WebKit tabs
 
@@ -430,7 +494,7 @@ fonts in Safari, so pages see only the fonts macOS ships and cannot list the
 user's own by measuring text. Chrome copies the switch from the browser's
 command line to each renderer; the host app passes it at launch while
 fingerprinting protection is on. The rest of that protection is the host
-app's main-world script (see Main-world scripts), since Chromium 156 has no
+app's main-world script (see Main-world scripts), since Chromium 159 has no
 fingerprinting protection left to turn on.
 
 ## How the host app hands control to Chromium
@@ -454,7 +518,7 @@ fingerprinting protection left to turn on.
   `CHECK` for Chrome's menu items) and sends the shortcuts a page leaves
   unhandled, and those the delegate reserves, to `NSApp.mainMenu`; the web
   view otherwise takes every ⌘ key.
-- Chrome never opens a browser window. On
+- Chrome opens no browser window of its own. On
   `NSApplicationWillFinishLaunchingNotification` the engine changes the
   delegate's class to `ECAppController`, an `AppController` subclass
   (`src/ec_engine.mm`; no upstream patch). It posts
@@ -468,11 +532,15 @@ fingerprinting protection left to turn on.
   posted (after `ProfileManager` and the rest of browser startup). Register
   for it before calling `start`, then create contexts and web contents.
 - Every bridge call happens on the main thread. Delegate callbacks arrive on it.
+- Quitting closes no page through Chrome: as Chrome starts closing its
+  browsers, the engine destroys its own, keeping their pages alive without
+  a tab until the shell closes them on `NSApplicationWillTerminateNotification`
+  (after saving their `sessionState`), so no unload handler runs.
 
 ## Host app requirements
 
 - Embed the framework at
-  `Contents/Frameworks/EngineCore.framework/Versions/156.0.8078.48/` (the
+  `Contents/Frameworks/EngineCore.framework/Versions/159.0.8154.34/` (the
   versioned layout Chrome resolves paths against). Helpers, resources and
   libraries stay inside the framework.
 - `Info.plist`: a `CFBundleIdentifier`, `CFBundleDevelopmentRegion` `en`, and
@@ -491,8 +559,8 @@ profile and GitHub in its incognito context, each in a window titled with the
 page's title and favicon, and opens URLs from other apps and Dock reopens in
 new windows. A third window opens example.com and drives the page UI:
 it runs script as `javascript:` URLs (as bookmarklets do) and right-clicks
-with posted events, answers every request itself (allow, accept, a temporary
-file, copy the selection, stay on the page) and prints what the delegates
+with posted events, answers every request itself (allow, accept, copy the
+selection, stay on the page) and prints what the delegates
 saw, while the page logs what it got. With `--snapshot=<dir>` it writes each
 window to `<dir>/regular.png` and `<dir>/incognito.png` once its page and
 favicon have loaded and the third to `<dir>/content-ui.png` after the run,

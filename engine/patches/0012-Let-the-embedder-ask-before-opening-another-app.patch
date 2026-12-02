@@ -19,7 +19,7 @@ diff --git a/chrome/browser/external_protocol/external_protocol_handler.h b/chro
  #include "build/build_config.h"
  #include "chrome/browser/shell_integration.h"
  #include "content/public/browser/web_contents.h"
-@@ -200,6 +201,17 @@
+@@ -200,6 +201,17 @@ class ExternalProtocolHandler {
        const std::optional<url::Origin>& initiating_origin,
        content::WeakDocumentPtr initiator_document,
        const std::u16string& program_name);
@@ -40,7 +40,7 @@ diff --git a/chrome/browser/external_protocol/external_protocol_handler.h b/chro
 diff --git a/chrome/browser/ui/views/external_protocol_dialog.cc b/chrome/browser/ui/views/external_protocol_dialog.cc
 --- a/chrome/browser/ui/views/external_protocol_dialog.cc
 +++ b/chrome/browser/ui/views/external_protocol_dialog.cc
-@@ -40,6 +40,8 @@
+@@ -40,6 +40,8 @@ using content::WebContents;
  
  namespace {
  
@@ -49,22 +49,19 @@ diff --git a/chrome/browser/ui/views/external_protocol_dialog.cc b/chrome/browse
  std::u16string GetMessageTextForOrigin(
      const std::optional<url::Origin>& origin) {
    if (!origin || origin->opaque()) {
-@@ -105,6 +107,14 @@
+@@ -108,10 +110,24 @@ void ExternalProtocolHandler::RunExternalProtocolDialog(
+     return;
+   }
  
-   if (program_name.empty()) {
-     // ShellExecute won't do anything. Don't bother warning the user.
-+    return;
-+  }
-+
 +  // EngineCore's tabs have no host for the web-modal dialog: showing it
 +  // dereferenced null. Its embedder asks instead.
 +  if (g_show_dialog_callback) {
 +    g_show_dialog_callback->Run(url, web_contents, initiating_origin,
 +                                std::move(initiator_document), program_name);
-     return;
-   }
- 
-@@ -112,6 +122,12 @@
++    return;
++  }
++
+   // Windowing system takes ownership.
    new ExternalProtocolDialog(web_contents, url, program_name, initiating_origin,
                               std::move(initiator_document));
  }

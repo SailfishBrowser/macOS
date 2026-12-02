@@ -1,0 +1,106 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the embedder turn off session and tab restore services
+
+EngineCore's windows are Browsers, and Chrome saves every Browser it does
+not create with omit_from_session_restore, which includes the popups and
+new windows chrome::Navigate opens for a page. Saving such a window also
+asks SessionService to restore the last session, which on the Mac it does
+whenever no saved window is open, and every EngineCore window is unsaved.
+A page's window.close() and a tab that only downloaded are closed with a
+recently closed entry, which TabRestoreService writes to the profile. The
+shell keeps its own sessions, so both factories now build no service once
+the embedder turns them off. Both services are already null for
+off-the-record profiles, so every caller handles a profile without one.
+---
+diff --git a/chrome/browser/sessions/session_service_factory.cc b/chrome/browser/sessions/session_service_factory.cc
+--- a/chrome/browser/sessions/session_service_factory.cc
++++ b/chrome/browser/sessions/session_service_factory.cc
+@@ -10,6 +10,17 @@
+ #include "chrome/browser/sessions/session_service.h"
+ 
+ // static
++namespace {
++
++bool g_disabled_for_embedder = false;
++
++}  // namespace
++
++// static
++void SessionServiceFactory::DisableForEmbedder() {
++  g_disabled_for_embedder = true;
++}
++
+ SessionService* SessionServiceFactory::GetForProfile(Profile* profile) {
+   return static_cast<SessionService*>(
+       GetInstance()->GetServiceForBrowserContext(profile, true));
+@@ -78,6 +89,9 @@ SessionServiceFactory::~SessionServiceFactory() = default;
+ std::unique_ptr<KeyedService>
+ SessionServiceFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* profile) const {
++  if (g_disabled_for_embedder) {
++    return nullptr;
++  }
+   std::unique_ptr<SessionService> service =
+       std::make_unique<SessionService>(static_cast<Profile*>(profile));
+   service->ResetFromCurrentBrowsers();
+diff --git a/chrome/browser/sessions/session_service_factory.h b/chrome/browser/sessions/session_service_factory.h
+--- a/chrome/browser/sessions/session_service_factory.h
++++ b/chrome/browser/sessions/session_service_factory.h
+@@ -57,6 +57,10 @@ class SessionServiceFactory : public ProfileKeyedServiceFactory {
+ 
+   static SessionServiceFactory* GetInstance();
+ 
++  // Builds no service for any profile from now on, for an embedder that
++  // keeps its own sessions.
++  static void DisableForEmbedder();
++
+  private:
+   friend base::NoDestructor<SessionServiceFactory>;
+   FRIEND_TEST_ALL_PREFIXES(SessionCrashedInfoBarDelegateUnitTest,
+diff --git a/chrome/browser/sessions/tab_restore_service_factory.cc b/chrome/browser/sessions/tab_restore_service_factory.cc
+--- a/chrome/browser/sessions/tab_restore_service_factory.cc
++++ b/chrome/browser/sessions/tab_restore_service_factory.cc
+@@ -16,6 +16,8 @@
+ 
+ namespace {
+ 
++bool g_disabled_for_embedder = false;
++
+ std::unique_ptr<KeyedService> BuildTemplateService(
+     content::BrowserContext* browser_context) {
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+@@ -49,6 +51,11 @@ void TabRestoreServiceFactory::ResetForProfile(Profile* profile) {
+   factory->BrowserContextDestroyed(profile);
+ }
+ 
++// static
++void TabRestoreServiceFactory::DisableForEmbedder() {
++  g_disabled_for_embedder = true;
++}
++
+ TabRestoreServiceFactory* TabRestoreServiceFactory::GetInstance() {
+   static base::NoDestructor<TabRestoreServiceFactory> instance;
+   return instance.get();
+@@ -84,5 +91,8 @@ bool TabRestoreServiceFactory::ServiceIsNULLWhileTesting() const {
+ std::unique_ptr<KeyedService>
+ TabRestoreServiceFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* browser_context) const {
++  if (g_disabled_for_embedder) {
++    return nullptr;
++  }
+   return BuildTemplateService(browser_context);
+ }
+diff --git a/chrome/browser/sessions/tab_restore_service_factory.h b/chrome/browser/sessions/tab_restore_service_factory.h
+--- a/chrome/browser/sessions/tab_restore_service_factory.h
++++ b/chrome/browser/sessions/tab_restore_service_factory.h
+@@ -29,6 +29,10 @@ class TabRestoreServiceFactory : public ProfileKeyedServiceFactory {
+ 
+   static TabRestoreServiceFactory* GetInstance();
+ 
++  // Builds no service for any profile from now on, for an embedder that
++  // keeps its own recently closed tabs.
++  static void DisableForEmbedder();
++
+   // Returns the default factory, useful in tests where it's null by default.
+   static TestingFactory GetDefaultFactory();
+ 

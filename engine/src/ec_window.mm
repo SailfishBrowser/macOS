@@ -1,350 +1,106 @@
 #import "engine_core/ec_web_contents_private.h"
 
-#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/functional/bind.h"
-#include "base/memory/weak_ptr.h"
-#include "base/no_destructor.h"
-#include "base/strings/pattern.h"
 #include "base/strings/string_number_conversions.h"
-#include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/extensions/browser_extension_window_controller.h"
+#include "chrome/browser/extensions/chrome_extension_function_details.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/window_controller.h"
-#include "chrome/browser/extensions/window_controller_list.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_list/tab_removed_reason.h"
+#include "chrome/browser/ui/browser_manager_service.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/extensions/api/windows.h"
 #include "chrome/common/webui_url_constants.h"
-#include "components/sessions/content/session_tab_helper.h"
-#include "components/sessions/core/session_id.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #import "engine_core/ec_browser_context_private.h"
+#import "engine_core/ec_browser_window.h"
 #include "extensions/browser/api/constants.h"
-#include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_function.h"
-#include "extensions/browser/extension_function_dispatcher.h"
 #include "extensions/browser/extension_function_registry.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/error_utils.h"
-#include "extensions/common/url_pattern_set.h"
 #include "net/base/apple/url_conversions.h"
-#include "ui/base/base_window.h"
-#include "ui/base/mojom/window_show_state.mojom.h"
-#include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/mac/coordinate_conversion.h"
 
 namespace {
 
 using extensions::ExtensionTabUtil;
 using extensions::WindowController;
-namespace tabs = extensions::api::tabs;
-namespace windows = extensions::api::windows;
+namespace tabs_api = extensions::api::tabs;
 
-class WindowBridge;
+// How many EngineCore tab strips are telling their observers of a change.
+// A strip CHECKs that it is not changed then, so the bridge's own changes
+// wait for a later task.
+int g_notifying = 0;
 
-// The shell's windows, the one focused last first.
-std::vector<WindowBridge*>& Windows() {
-  static base::NoDestructor<std::vector<WindowBridge*>> windows;
-  return *windows;
-}
+// Set while the bridge changes a strip itself, so its observers report only
+// what Chrome changes.
+bool g_bridge_changing = false;
 
-// The tab as `extension` may see it.
-tabs::Tab TabObject(content::WebContents* contents,
-                    const extensions::Extension* extension,
-                    extensions::mojom::ContextType context) {
-  tabs::Tab tab = ExtensionTabUtil::CreateTabObject(
-      contents,
-      ExtensionTabUtil::GetScrubTabBehavior(extension, context, contents),
-      extension);
-  ECWebContents* owner = [ECWebContents fromContents:contents];
-  if (ECWindow* window = owner.window) {
-    tab.index = static_cast<int>([window.tabs indexOfObject:owner]);
-    tab.active = tab.selected = tab.highlighted = window.activeTab == owner;
-  }
-  return tab;
-}
-
-// A window as Chrome's extension code sees it: in the WindowControllerList,
-// so ExtensionTabUtil::GetTabById() finds its tabs (patches/0006), and with
-// the shell's NSWindow behind ui::BaseWindow.
-class WindowBridge : public ui::BaseWindow, public WindowController {
+class StripObserver : public TabStripModelObserver {
  public:
-  WindowBridge(ECWindow* owner, Profile* profile)
-      : WindowController(this, profile), owner_(owner) {
-    Windows().push_back(this);
-    extensions::WindowControllerList::GetInstance()->AddExtensionWindow(this);
-  }
+  explicit StripObserver(ECWindow* owner) : owner_(owner) {}
 
-  ~WindowBridge() override {
-    extensions::WindowControllerList::GetInstance()->RemoveExtensionWindow(
-        this);
-    std::erase(Windows(), this);
-  }
-
-  ECWindow* owner() const { return owner_; }
-  SessionID session_id() const { return session_id_; }
-
-  bool Contains(content::WebContents* contents) const {
-    return [ECWebContents fromContents:contents].window == owner_;
-  }
-
-  // WindowController:
-  int GetWindowId() const override { return session_id_.id(); }
-
-  std::string GetWindowTypeText() const override {
-    return tabs::ToString(tabs::WindowType::kNormal);
-  }
-
-  void SetFullscreenMode(bool is_fullscreen,
-                         const GURL& extension_url) const override {
-    if (IsFullscreen() != is_fullscreen) {
-      [Window() toggleFullScreen:nil];
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override {
+    base::AutoReset<int> notifying(&g_notifying, g_notifying + 1);
+    if (g_bridge_changing) {
+      return;
     }
-  }
-
-  content::WebContents* GetActiveTab() const override {
-    return owner_.activeTab.contents;
-  }
-
-  int GetTabCount() const override {
-    return static_cast<int>(owner_.tabs.count);
-  }
-
-  content::WebContents* GetWebContentsAt(int i) const override {
-    return i >= 0 && i < GetTabCount() ? owner_.tabs[i].contents : nullptr;
-  }
-
-  bool IsVisibleToTabsAPIForExtension(
-      const extensions::Extension* extension,
-      bool include_dev_tools_windows) const override {
-    return true;
-  }
-
-  base::DictValue CreateWindowValueForExtension(
-      const extensions::Extension* extension,
-      PopulateTabBehavior populate_tab_behavior,
-      extensions::mojom::ContextType context) const override {
-    windows::Window window;
-    window.id = GetWindowId();
-    window.focused = IsActive();
-    window.incognito = profile()->IsOffTheRecord();
-    window.type = windows::WindowType::kNormal;
-    window.state = IsMinimized()    ? windows::WindowState::kMinimized
-                   : IsFullscreen() ? windows::WindowState::kFullscreen
-                   : IsMaximized()  ? windows::WindowState::kMaximized
-                                    : windows::WindowState::kNormal;
-    gfx::Rect bounds = GetBounds();
-    window.left = bounds.x();
-    window.top = bounds.y();
-    window.width = bounds.width();
-    window.height = bounds.height();
-    base::DictValue value = window.ToValue();
-    if (populate_tab_behavior == kPopulateTabs) {
-      value.Set(ExtensionTabUtil::kTabsKey, CreateTabList(extension, context));
-    }
-    return value;
-  }
-
-  base::ListValue CreateTabList(
-      const extensions::Extension* extension,
-      extensions::mojom::ContextType context) const override {
-    base::ListValue tabs;
-    for (ECWebContents* tab in owner_.tabs) {
-      tabs.Append(TabObject(tab.contents, extension, context).ToValue());
-    }
-    return tabs;
-  }
-
-  bool OpenOptionsPage(const extensions::Extension* extension,
-                       const GURL& url,
-                       bool open_in_tab) override {
-    return [owner_.delegate window:owner_
-                    openTabWithURL:net::NSURLWithGURL(url)
-                            active:YES] != nil;
-  }
-
-  // ui::BaseWindow:
-  bool IsActive() const override { return owner_.focused; }
-  bool IsMaximized() const override { return Window().zoomed; }
-  bool IsMinimized() const override { return Window().miniaturized; }
-  bool IsFullscreen() const override {
-    return Window().styleMask & NSWindowStyleMaskFullScreen;
-  }
-  gfx::NativeWindow GetNativeWindow() const override {
-    return gfx::NativeWindow(Window());
-  }
-  gfx::Rect GetRestoredBounds() const override { return GetBounds(); }
-  ui::mojom::WindowShowState GetRestoredState() const override {
-    return ui::mojom::WindowShowState::kNormal;
-  }
-  gfx::Rect GetBounds() const override {
-    return gfx::ScreenRectFromNSRect(Window().frame);
-  }
-  void Show() override { [Window() makeKeyAndOrderFront:nil]; }
-  void Hide() override { [Window() orderOut:nil]; }
-  bool IsVisible() const override { return Window().visible; }
-  void ShowInactive() override { [Window() orderFront:nil]; }
-  void Close() override { [Window() performClose:nil]; }
-  void Activate() override { [Window() makeKeyAndOrderFront:nil]; }
-  void Deactivate() override { [Window() orderBack:nil]; }
-  void Maximize() override {
-    if (!IsMaximized()) {
-      [Window() zoom:nil];
-    }
-  }
-  void Minimize() override { [Window() miniaturize:nil]; }
-  void Restore() override { [Window() deminiaturize:nil]; }
-  void SetBounds(const gfx::Rect& bounds) override {
-    [Window() setFrame:gfx::ScreenRectToNSRect(bounds) display:YES];
-  }
-  void FlashFrame(bool flash) override {
-    if (flash) {
-      [NSApp requestUserAttention:NSInformationalRequest];
-    }
-  }
-  ui::ZOrderLevel GetZOrderLevel() const override {
-    return Window().level > NSNormalWindowLevel
-               ? ui::ZOrderLevel::kFloatingWindow
-               : ui::ZOrderLevel::kNormal;
-  }
-  void SetZOrderLevel(ui::ZOrderLevel order) override {
-    Window().level = order == ui::ZOrderLevel::kNormal ? NSNormalWindowLevel
-                                                       : NSFloatingWindowLevel;
+    [owner_ stripDidChange:change selection:selection];
   }
 
  private:
-  NSWindow* Window() const {
-    return (owner_.activeTab ?: owner_.tabs.firstObject).view.window;
-  }
-
   __weak ECWindow* owner_;
-  const SessionID session_id_ = SessionID::NewUnique();
 };
 
-void DispatchEvent(Profile* profile,
-                   extensions::events::HistogramValue histogram_value,
-                   const std::string& event_name,
-                   base::ListValue args,
-                   extensions::Event::WillDispatchCallback will_dispatch =
-                       extensions::Event::WillDispatchCallback()) {
-  auto event = std::make_unique<extensions::Event>(
-      histogram_value, event_name, std::move(args), profile);
-  event->will_dispatch_callback = std::move(will_dispatch);
-  extensions::EventRouter::Get(profile)->BroadcastEvent(std::move(event));
+ECWindow* WindowOf(BrowserWindowInterface* browser) {
+  EngineBrowserWindow* window =
+      browser ? EngineBrowserWindow::From(browser) : nullptr;
+  return window && !window->hidden() ? window->owner() : nil;
 }
 
-// Fills in the tab of tabs.onCreated, or of tabs.onUpdated with the
-// `changed` properties, as each extension may see it.
-bool WillDispatchTabEvent(base::WeakPtr<content::WebContents> contents,
-                          std::optional<std::vector<std::string>> changed,
-                          content::BrowserContext* browser_context,
-                          extensions::mojom::ContextType context,
-                          const extensions::Extension* extension,
-                          const base::DictValue* listener_filter,
-                          std::optional<base::ListValue>& args,
-                          extensions::mojom::EventFilteringInfoPtr& info,
-                          bool* dispatch_separate_event) {
-  if (!contents) {
-    return false;
-  }
-  base::DictValue tab = TabObject(contents.get(), extension, context).ToValue();
-  args.emplace();
-  if (!changed) {
-    args->Append(std::move(tab));
-    return true;
-  }
-  base::DictValue change_info;
-  for (const std::string& key : *changed) {
-    if (const base::Value* value = tab.Find(key)) {
-      change_info.Set(key, value->Clone());
-    }
-  }
-  args->Append(ExtensionTabUtil::GetTabId(contents.get()));
-  args->Append(std::move(change_info));
-  args->Append(std::move(tab));
-  return true;
-}
-
-Profile* ProfileOf(content::WebContents* contents) {
-  return Profile::FromBrowserContext(contents->GetBrowserContext());
-}
-
-// The tab properties tabs.onUpdated reports.
-base::DictValue TabState(content::WebContents* contents) {
-  base::DictValue tab =
-      ExtensionTabUtil::CreateTabObject(
-          contents,
-          {ExtensionTabUtil::kDontScrubTab, ExtensionTabUtil::kDontScrubTab},
-          nullptr)
-          .ToValue();
-  base::DictValue state;
-  for (const char* key : {"status", "url", "title", "favIconUrl"}) {
-    if (const base::Value* value = tab.Find(key)) {
-      state.Set(key, value->Clone());
-    }
-  }
-  return state;
-}
-
-bool CanSee(ExtensionFunction* function, WindowBridge* window) {
-  Profile* profile = Profile::FromBrowserContext(function->browser_context());
-  return window->profile() == profile ||
-         (function->include_incognito_information() &&
-          profile->IsSameOrParent(window->profile()));
-}
-
-// The window of the calling tab or popup, else the focused or last focused
-// window.
-WindowBridge* CurrentWindow(ExtensionFunction* function) {
-  WindowController* controller =
-      function->dispatcher()
-          ? function->dispatcher()->GetExtensionWindowController()
-          : nullptr;
-  content::WebContents* sender = function->GetSenderWebContents();
-  for (WindowBridge* window : Windows()) {
-    if (window == controller || (sender && window->Contains(sender))) {
-      return window;
-    }
-  }
-  for (WindowBridge* window : Windows()) {
-    if (CanSee(function, window)) {
-      return window;
-    }
-  }
-  return nullptr;
-}
-
-WindowBridge* LastFocusedWindow(ExtensionFunction* function) {
-  for (WindowBridge* window : Windows()) {
-    if (CanSee(function, window)) {
-      return window;
-    }
-  }
-  return nullptr;
-}
-
-WindowBridge* WindowWithId(ExtensionFunction* function,
-                           int window_id,
-                           std::string* error) {
+ECWindow* WindowWithId(ExtensionFunction* function,
+                       int window_id,
+                       std::string* error) {
+  extensions::ChromeExtensionFunctionDetails details(function);
   if (window_id == extension_misc::kCurrentWindowId) {
-    WindowBridge* window = CurrentWindow(function);
+    WindowController* controller = details.GetCurrentWindowController();
+    ECWindow* window =
+        controller ? WindowOf(controller->GetBrowserWindowInterface()) : nil;
     if (!window) {
       *error = ExtensionTabUtil::kNoCurrentWindowError;
     }
     return window;
   }
-  for (WindowBridge* window : Windows()) {
-    if (window->GetWindowId() == window_id && CanSee(function, window)) {
-      return window;
-    }
+  WindowController* controller =
+      ExtensionTabUtil::GetControllerFromWindowID(details, window_id, error);
+  ECWindow* window =
+      controller ? WindowOf(controller->GetBrowserWindowInterface()) : nil;
+  if (controller && !window) {
+    *error = extensions::ErrorUtils::FormatErrorMessage(
+        ExtensionTabUtil::kWindowNotFoundError,
+        base::NumberToString(window_id));
   }
-  *error = extensions::ErrorUtils::FormatErrorMessage(
-      ExtensionTabUtil::kWindowNotFoundError, base::NumberToString(window_id));
-  return nullptr;
+  return window;
 }
 
 content::WebContents* TabWithId(ExtensionFunction* function,
@@ -360,116 +116,22 @@ content::WebContents* TabWithId(ExtensionFunction* function,
   return contents;
 }
 
-constexpr char kNoTabOpenedError[] = "The window opened no tab.";
-
-bool Matches(const std::optional<bool>& wanted, bool value) {
-  return !wanted || *wanted == value;
+base::DictValue TabValue(ExtensionFunction* function,
+                         content::WebContents* contents) {
+  return ExtensionTabUtil::CreateTabObject(
+             contents,
+             ExtensionTabUtil::GetScrubTabBehavior(
+                 function->extension(), function->source_context_type(),
+                 contents),
+             function->extension())
+      .ToValue();
 }
 
-class EngineTabsQueryFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("tabs.query", TABS_QUERY)
+constexpr char kNoTabOpenedError[] = "The window opened no tab.";
+constexpr char kNotSupportedError[] = "Not supported in this browser.";
 
- private:
-  ~EngineTabsQueryFunction() override = default;
-
-  ResponseAction Run() override {
-    std::optional<tabs::Query::Params> params =
-        tabs::Query::Params::Create(args());
-    EXTENSION_FUNCTION_VALIDATE(params);
-    const tabs::Query::Params::QueryInfo& query = params->query_info;
-    extensions::URLPatternSet patterns;
-    if (query.url) {
-      std::string error;
-      if (!patterns.Populate(query.url->as_string
-                                 ? std::vector{*query.url->as_string}
-                                 : *query.url->as_strings,
-                             URLPattern::SCHEME_ALL, true, &error)) {
-        return RespondNow(Error(std::move(error)));
-      }
-    }
-    WindowBridge* current = CurrentWindow(this);
-    WindowBridge* last_focused = LastFocusedWindow(this);
-    int window_id = query.window_id.value_or(extension_misc::kUnknownWindowId);
-    base::ListValue result;
-    for (WindowBridge* window : Windows()) {
-      if (!CanSee(this, window) ||
-          (window_id >= 0 && window_id != window->GetWindowId()) ||
-          (window_id == extension_misc::kCurrentWindowId &&
-           window != current) ||
-          !Matches(query.current_window, window == current) ||
-          !Matches(query.last_focused_window, window == last_focused) ||
-          (query.window_type != tabs::WindowType::kNone &&
-           query.window_type != tabs::WindowType::kNormal)) {
-        continue;
-      }
-      for (int i = 0; i < window->GetTabCount(); ++i) {
-        tabs::Tab tab = TabObject(window->GetWebContentsAt(i), extension(),
-                                  source_context_type());
-        auto url_matches = [&patterns](const std::optional<std::string>& url) {
-          return url && patterns.MatchesURL(GURL(*url));
-        };
-        if ((query.index && *query.index != i) ||
-            !Matches(query.active, tab.active) ||
-            !Matches(query.highlighted, tab.highlighted) ||
-            !Matches(query.pinned, tab.pinned) ||
-            !Matches(query.audible, tab.audible.value_or(false)) ||
-            !Matches(query.muted, tab.muted_info && tab.muted_info->muted) ||
-            !Matches(query.discarded, tab.discarded) ||
-            (query.group_id && *query.group_id != tab.group_id) ||
-            (query.status != tabs::TabStatus::kNone &&
-             query.status != tab.status) ||
-            (query.title && !query.title->empty() &&
-             !(tab.title && base::MatchPattern(*tab.title, *query.title))) ||
-            (!patterns.is_empty() && !url_matches(tab.url) &&
-             !url_matches(tab.pending_url))) {
-          continue;
-        }
-        result.Append(tab.ToValue());
-      }
-    }
-    return RespondNow(WithArguments(std::move(result)));
-  }
-};
-
-class EngineTabsGetFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("tabs.get", TABS_GET)
-
- private:
-  ~EngineTabsGetFunction() override = default;
-
-  ResponseAction Run() override {
-    std::optional<tabs::Get::Params> params = tabs::Get::Params::Create(args());
-    EXTENSION_FUNCTION_VALIDATE(params);
-    std::string error;
-    content::WebContents* contents = TabWithId(this, params->tab_id, &error);
-    if (!contents) {
-      return RespondNow(Error(std::move(error)));
-    }
-    return RespondNow(WithArguments(
-        TabObject(contents, extension(), source_context_type()).ToValue()));
-  }
-};
-
-class EngineTabsGetCurrentFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("tabs.getCurrent", TABS_GETCURRENT)
-
- private:
-  ~EngineTabsGetCurrentFunction() override = default;
-
-  // Nothing unless called from a tab.
-  ResponseAction Run() override {
-    content::WebContents* sender = GetSenderWebContents();
-    if (!sender || ![ECWebContents fromContents:sender].window) {
-      return RespondNow(NoArguments());
-    }
-    return RespondNow(WithArguments(
-        TabObject(sender, extension(), source_context_type()).ToValue()));
-  }
-};
-
+// Opens the tab through the window's delegate, which the shell adds to its
+// window.
 class EngineTabsCreateFunction : public ExtensionFunction {
  public:
   DECLARE_EXTENSION_FUNCTION("tabs.create", TABS_CREATE)
@@ -478,13 +140,13 @@ class EngineTabsCreateFunction : public ExtensionFunction {
   ~EngineTabsCreateFunction() override = default;
 
   ResponseAction Run() override {
-    std::optional<tabs::Create::Params> params =
-        tabs::Create::Params::Create(args());
+    std::optional<tabs_api::Create::Params> params =
+        tabs_api::Create::Params::Create(args());
     EXTENSION_FUNCTION_VALIDATE(params);
-    const tabs::Create::Params::CreateProperties& properties =
+    const tabs_api::Create::Params::CreateProperties& properties =
         params->create_properties;
     std::string error;
-    WindowBridge* window = WindowWithId(
+    ECWindow* window = WindowWithId(
         this, properties.window_id.value_or(extension_misc::kCurrentWindowId),
         &error);
     if (!window) {
@@ -500,20 +162,20 @@ class EngineTabsCreateFunction : public ExtensionFunction {
       }
       url = *prepared;
     }
-    ECWebContents* tab = [window->owner().delegate
-                window:window->owner()
+    ECWebContents* tab = [window.delegate
+                window:window
         openTabWithURL:net::NSURLWithGURL(url)
                 active:properties.active.value_or(
                            properties.selected.value_or(true))];
-    if (!tab) {
+    if (!tab.contents) {
       return RespondNow(Error(kNoTabOpenedError));
     }
-    return RespondNow(WithArguments(
-        TabObject(tab.contents, extension(), source_context_type())
-            .ToValue()));
+    return RespondNow(WithArguments(TabValue(this, tab.contents)));
   }
 };
 
+// Navigates the tab, and has the shell select it, by default the current
+// window's active one.
 class EngineTabsUpdateFunction : public ExtensionFunction {
  public:
   DECLARE_EXTENSION_FUNCTION("tabs.update", TABS_UPDATE)
@@ -521,23 +183,22 @@ class EngineTabsUpdateFunction : public ExtensionFunction {
  private:
   ~EngineTabsUpdateFunction() override = default;
 
-  // Navigates and activates the tab, by default the current window's active
-  // one.
   ResponseAction Run() override {
-    std::optional<tabs::Update::Params> params =
-        tabs::Update::Params::Create(args());
+    std::optional<tabs_api::Update::Params> params =
+        tabs_api::Update::Params::Create(args());
     EXTENSION_FUNCTION_VALIDATE(params);
-    std::string error = extensions::tabs_constants::kNoSelectedTabError;
+    std::string error = ExtensionTabUtil::kNoCurrentWindowError;
     content::WebContents* contents = nullptr;
     if (params->tab_id) {
       contents = TabWithId(this, *params->tab_id, &error);
-    } else if (WindowBridge* window = CurrentWindow(this)) {
-      contents = window->GetActiveTab();
+    } else if (ECWindow* window = WindowWithId(
+                   this, extension_misc::kCurrentWindowId, &error)) {
+      contents = window.activeTab.contents;
     }
     if (!contents) {
       return RespondNow(Error(std::move(error)));
     }
-    const tabs::Update::Params::UpdateProperties& properties =
+    const tabs_api::Update::Params::UpdateProperties& properties =
         params->update_properties;
     if (properties.url) {
       base::expected<GURL, std::string> url =
@@ -555,11 +216,11 @@ class EngineTabsUpdateFunction : public ExtensionFunction {
         properties.highlighted.value_or(false)) {
       [tab.window.delegate window:tab.window activateTab:tab];
     }
-    return RespondNow(WithArguments(
-        TabObject(contents, extension(), source_context_type()).ToValue()));
+    return RespondNow(WithArguments(TabValue(this, contents)));
   }
 };
 
+// Has the shell close each tab.
 class EngineTabsRemoveFunction : public ExtensionFunction {
  public:
   DECLARE_EXTENSION_FUNCTION("tabs.remove", TABS_REMOVE)
@@ -568,8 +229,8 @@ class EngineTabsRemoveFunction : public ExtensionFunction {
   ~EngineTabsRemoveFunction() override = default;
 
   ResponseAction Run() override {
-    std::optional<tabs::Remove::Params> params =
-        tabs::Remove::Params::Create(args());
+    std::optional<tabs_api::Remove::Params> params =
+        tabs_api::Remove::Params::Create(args());
     EXTENSION_FUNCTION_VALIDATE(params);
     std::vector<int> tab_ids = params->tab_ids.as_integer
                                    ? std::vector{*params->tab_ids.as_integer}
@@ -587,112 +248,163 @@ class EngineTabsRemoveFunction : public ExtensionFunction {
   }
 };
 
-template <typename Params>
-WindowController::PopulateTabBehavior Populate(const Params& params) {
-  return params.query_options && params.query_options->populate.value_or(false)
-             ? WindowController::kPopulateTabs
-             : WindowController::kDontPopulateTabs;
-}
-
-class EngineWindowsGetCurrentFunction : public ExtensionFunction {
+// Calls Chrome would carry out on the shell's windows themselves, which the
+// shell arranges: they answer that they are not supported.
+template <const char* kName, extensions::functions::HistogramValue kHistogram>
+class UnsupportedFunction : public ExtensionFunction {
  public:
-  DECLARE_EXTENSION_FUNCTION("windows.getCurrent", WINDOWS_GETCURRENT)
+  static constexpr extensions::functions::HistogramValue static_histogram_value() {
+    return kHistogram;
+  }
+  static constexpr const char* static_function_name() { return kName; }
 
  private:
-  ~EngineWindowsGetCurrentFunction() override = default;
+  ~UnsupportedFunction() override = default;
 
   ResponseAction Run() override {
-    std::optional<windows::GetCurrent::Params> params =
-        windows::GetCurrent::Params::Create(args());
-    EXTENSION_FUNCTION_VALIDATE(params);
-    WindowBridge* window = CurrentWindow(this);
-    if (!window) {
-      return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
-    }
-    return RespondNow(WithArguments(window->CreateWindowValueForExtension(
-        extension(), Populate(*params), source_context_type())));
+    return RespondNow(Error(kNotSupportedError));
   }
 };
 
-class EngineWindowsGetLastFocusedFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("windows.getLastFocused", WINDOWS_GETLASTFOCUSED)
-
- private:
-  ~EngineWindowsGetLastFocusedFunction() override = default;
-
-  ResponseAction Run() override {
-    std::optional<windows::GetLastFocused::Params> params =
-        windows::GetLastFocused::Params::Create(args());
-    EXTENSION_FUNCTION_VALIDATE(params);
-    WindowBridge* window = LastFocusedWindow(this);
-    if (!window) {
-      return RespondNow(
-          Error(extensions::tabs_constants::kNoLastFocusedWindowError));
-    }
-    return RespondNow(WithArguments(window->CreateWindowValueForExtension(
-        extension(), Populate(*params), source_context_type())));
-  }
-};
-
-class EngineWindowsGetAllFunction : public ExtensionFunction {
- public:
-  DECLARE_EXTENSION_FUNCTION("windows.getAll", WINDOWS_GETALL)
-
- private:
-  ~EngineWindowsGetAllFunction() override = default;
-
-  ResponseAction Run() override {
-    std::optional<windows::GetAll::Params> params =
-        windows::GetAll::Params::Create(args());
-    EXTENSION_FUNCTION_VALIDATE(params);
-    base::ListValue result;
-    for (WindowBridge* window : Windows()) {
-      if (CanSee(this, window)) {
-        result.Append(window->CreateWindowValueForExtension(
-            extension(), Populate(*params), source_context_type()));
-      }
-    }
-    return RespondNow(WithArguments(std::move(result)));
-  }
-};
+constexpr char kTabsMove[] = "tabs.move";
+constexpr char kTabsGroup[] = "tabs.group";
+constexpr char kTabsUngroup[] = "tabs.ungroup";
+constexpr char kTabsHighlight[] = "tabs.highlight";
+constexpr char kTabsDuplicate[] = "tabs.duplicate";
+constexpr char kTabsDiscard[] = "tabs.discard";
+constexpr char kWindowsCreate[] = "windows.create";
+constexpr char kWindowsUpdate[] = "windows.update";
+constexpr char kWindowsRemove[] = "windows.remove";
 
 }  // namespace
 
+bool StripIsNotifying() {
+  return g_notifying > 0;
+}
+
 void RegisterWindowFunctions() {
   ExtensionFunctionRegistry& registry = ExtensionFunctionRegistry::GetInstance();
-  registry.RegisterFunction<EngineTabsQueryFunction>();
-  registry.RegisterFunction<EngineTabsGetFunction>();
-  registry.RegisterFunction<EngineTabsGetCurrentFunction>();
   registry.RegisterFunction<EngineTabsCreateFunction>();
   registry.RegisterFunction<EngineTabsUpdateFunction>();
   registry.RegisterFunction<EngineTabsRemoveFunction>();
-  registry.RegisterFunction<EngineWindowsGetCurrentFunction>();
-  registry.RegisterFunction<EngineWindowsGetLastFocusedFunction>();
-  registry.RegisterFunction<EngineWindowsGetAllFunction>();
+  registry.RegisterFunction<
+      UnsupportedFunction<kTabsMove, extensions::functions::TABS_MOVE>>();
+  registry.RegisterFunction<
+      UnsupportedFunction<kTabsGroup, extensions::functions::TABS_GROUP>>();
+  registry.RegisterFunction<
+      UnsupportedFunction<kTabsUngroup, extensions::functions::TABS_UNGROUP>>();
+  registry.RegisterFunction<UnsupportedFunction<
+      kTabsHighlight, extensions::functions::TABS_HIGHLIGHT>>();
+  registry.RegisterFunction<UnsupportedFunction<
+      kTabsDuplicate, extensions::functions::TABS_DUPLICATE>>();
+  registry.RegisterFunction<
+      UnsupportedFunction<kTabsDiscard, extensions::functions::TABS_DISCARD>>();
+  registry.RegisterFunction<UnsupportedFunction<
+      kWindowsCreate, extensions::functions::WINDOWS_CREATE>>();
+  registry.RegisterFunction<UnsupportedFunction<
+      kWindowsUpdate, extensions::functions::WINDOWS_UPDATE>>();
+  registry.RegisterFunction<UnsupportedFunction<
+      kWindowsRemove, extensions::functions::WINDOWS_REMOVE>>();
 }
 
 @implementation ECWindow {
-  std::unique_ptr<WindowBridge> _bridge;
+  __weak ECBrowserContext* _context;
+  base::WeakPtr<BrowserWindowInterface> _browser;
+  std::unique_ptr<StripObserver> _observer;
   NSArray<ECWebContents*>* _tabs;
-  // What tabs.onUpdated last reported of each tab.
-  std::map<content::WebContents*, base::DictValue> _states;
+  BOOL _hidden;
+  BOOL _chromeOpened;
+  BOOL _closing;
+  // A sync of the strip, or of its active tab, waits for a later task.
+  BOOL _syncPosted;
+  BOOL _activationPosted;
 }
 
 @synthesize delegate = _delegate;
 @synthesize activeTab = _activeTab;
 @synthesize focused = _focused;
 
-- (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+// Every browser of the context's profile is made with the same params, saved
+// by nothing (patches/0027 keeps the session services off as well).
+- (instancetype)initWithContext:(ECBrowserContext*)context hidden:(BOOL)hidden {
+  Profile* profile = context.profile;
+  if (GetBrowserWindowCreationStatusForProfile(*profile) !=
+      BrowserWindowInterface::CreationStatus::kOk) {
+    return nil;
+  }
   if ((self = [super init])) {
+    _context = context;
+    _hidden = hidden;
     _tabs = @[];
-    _bridge = std::make_unique<WindowBridge>(self, context.profile);
+    BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                     *profile, /*from_user_gesture=*/false);
+    params.omit_from_session_restore = true;
+    params.should_trigger_session_restore = false;
+    BrowserWindowInterface* browser;
+    {
+      EngineBrowserWindow::ScopedOwner owner(self, hidden);
+      browser = CreateBrowserWindow(std::move(params));
+    }
+    [self observe:browser];
+    [context addWindow:self];
   }
   return self;
 }
 
+- (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+  return [self initWithContext:context hidden:NO];
+}
+
+- (instancetype)initHiddenWithBrowserContext:(ECBrowserContext*)context {
+  return [self initWithContext:context hidden:YES];
+}
+
+- (instancetype)initWithBrowser:(BrowserWindowInterface*)browser
+                        context:(ECBrowserContext*)context {
+  if ((self = [super init])) {
+    _context = context;
+    _chromeOpened = YES;
+    _tabs = @[];
+    EngineBrowserWindow::From(browser)->set_owner(self);
+    [self observe:browser];
+    [context addWindow:self];
+  }
+  return self;
+}
+
+- (void)observe:(BrowserWindowInterface*)browser {
+  _browser = browser->GetWeakPtr();
+  _observer = std::make_unique<StripObserver>(self);
+  browser->GetTabStripModel()->AddObserver(_observer.get());
+}
+
+// The shell may let go of a window without closing it.
+- (void)dealloc {
+  [self close];
+}
+
+- (BrowserWindowInterface*)browser {
+  return _closing ? nullptr : _browser.get();
+}
+
+- (BOOL)isHidden {
+  return _hidden;
+}
+
+- (BOOL)isChromeOpened {
+  return _chromeOpened;
+}
+
 - (WindowController*)controller {
-  return _bridge.get();
+  BrowserWindowInterface* browser = self.browser;
+  return browser ? extensions::BrowserExtensionWindowController::From(browser)
+                 : nullptr;
+}
+
+// The NSWindow that shows the active tab, nil while the window is not on
+// screen.
+- (NSWindow*)nativeWindow {
+  return _activeTab.view.window;
 }
 
 - (NSArray<ECWebContents*>*)tabs {
@@ -701,118 +413,287 @@ void RegisterWindowFunctions() {
 
 // A closed web contents is left out.
 - (void)setTabs:(NSArray<ECWebContents*>*)tabs {
-  NSArray<ECWebContents*>* old = _tabs;
   _tabs = [tabs filteredArrayUsingPredicate:
                     [NSPredicate predicateWithBlock:^BOOL(ECWebContents* tab,
                                                           NSDictionary*) {
                       return tab.contents != nullptr;
                     }]];
-  for (ECWebContents* tab in old) {
-    if (![_tabs containsObject:tab]) {
-      [self removeTab:tab windowClosing:NO];
-    }
-  }
-  for (ECWebContents* tab in _tabs) {
-    if (![old containsObject:tab]) {
-      [self addTab:tab];
-    }
-  }
-}
-
-// A tab moved from another window keeps its tab id and is not reported as
-// created.
-- (void)addTab:(ECWebContents*)tab {
-  BOOL moved = tab.window != nil;
-  tab.window = self;
-  content::WebContents* contents = tab.contents;
-  sessions::SessionTabHelper::FromWebContents(contents)->SetWindowID(
-      _bridge->session_id());
-  _states[contents] = TabState(contents);
-  if (!moved) {
-    DispatchEvent(ProfileOf(contents), extensions::events::TABS_ON_CREATED,
-                  tabs::OnCreated::kEventName, base::ListValue(),
-                  base::BindRepeating(&WillDispatchTabEvent,
-                                      contents->GetWeakPtr(), std::nullopt));
-  }
-}
-
-- (void)removeTab:(ECWebContents*)tab windowClosing:(BOOL)windowClosing {
-  if (tab.window != self) {
-    return;
-  }
-  tab.window = nil;
-  if (_activeTab == tab) {
-    _activeTab = nil;
-  }
-  content::WebContents* contents = tab.contents;
-  _states.erase(contents);
-  tabs::OnRemoved::RemoveInfo info;
-  info.window_id = _bridge->GetWindowId();
-  info.is_window_closing = windowClosing;
-  DispatchEvent(ProfileOf(contents), extensions::events::TABS_ON_REMOVED,
-                tabs::OnRemoved::kEventName,
-                tabs::OnRemoved::Create(ExtensionTabUtil::GetTabId(contents),
-                                        info));
+  [self sync];
 }
 
 - (void)setActiveTab:(ECWebContents*)tab {
-  if (_activeTab == tab) {
-    return;
-  }
   _activeTab = tab;
-  if (!tab.contents) {
-    return;
-  }
-  tabs::OnActivated::ActiveInfo info;
-  info.tab_id = ExtensionTabUtil::GetTabId(tab.contents);
-  info.window_id = _bridge->GetWindowId();
-  DispatchEvent(ProfileOf(tab.contents), extensions::events::TABS_ON_ACTIVATED,
-                tabs::OnActivated::kEventName,
-                tabs::OnActivated::Create(info));
+  [self sync];
 }
 
 - (void)setFocused:(BOOL)focused {
   _focused = focused;
-  if (focused) {
-    std::erase(Windows(), _bridge.get());
-    Windows().insert(Windows().begin(), _bridge.get());
+  if (BrowserWindowInterface* browser = self.browser) {
+    EngineBrowserWindow::From(browser)->SetFocused(focused);
   }
-  _bridge->NotifyWindowFocusChanged(focused);
 }
 
-- (void)tabDidUpdate:(ECWebContents*)tab {
-  content::WebContents* contents = tab.contents;
-  base::DictValue state = TabState(contents);
-  base::DictValue& last = _states[contents];
-  std::vector<std::string> changed;
-  for (const auto [key, value] : state) {
-    if (const base::Value* old = last.Find(key); !old || *old != value) {
-      changed.push_back(key);
+// Makes the strip hold the shell's tabs in its order with its active tab,
+// now or, while a strip tells its observers of a change, on a later task.
+- (void)sync {
+  if (!StripIsNotifying()) {
+    [self applyTabs];
+    return;
+  }
+  if (_syncPosted) {
+    return;
+  }
+  _syncPosted = YES;
+  __weak ECWindow* weakSelf = self;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        ECWindow* window = weakSelf;
+        window->_syncPosted = NO;
+        [window applyTabs];
+      }));
+}
+
+// A tab from another window moves here with its tab features, as a tab
+// dragged between Chrome's windows does; a tab the shell dropped moves to the
+// context's hidden window.
+- (void)applyTabs {
+  BrowserWindowInterface* browser = self.browser;
+  if (!browser) {
+    return;
+  }
+  base::AutoReset<bool> changing(&g_bridge_changing, true);
+  TabStripModel* strip = browser->GetTabStripModel();
+  int index = 0;
+  for (ECWebContents* tab in _tabs) {
+    content::WebContents* contents = tab.contents;
+    if (!contents) {
+      continue;
+    }
+    TabStripModel* from = tabs::TabInterface::GetFromContents(contents)
+                              ->GetBrowserWindowInterface()
+                              ->GetTabStripModel();
+    if (from != strip) {
+      strip->InsertDetachedTabAt(
+          index,
+          from->DetachTabAtForInsertion(from->GetIndexOfWebContents(contents)),
+          AddTabTypes::ADD_NONE);
+    } else if (int at = strip->GetIndexOfWebContents(contents); at != index) {
+      strip->MoveWebContentsAt(at, index, /*select_after_move=*/false);
+    }
+    ++index;
+  }
+  BrowserWindowInterface* hidden = _context.hiddenWindow.browser;
+  while (hidden && strip->count() > index) {
+    TabStripModel* to = hidden->GetTabStripModel();
+    to->InsertDetachedTabAt(to->count(),
+                            strip->DetachTabAtForInsertion(strip->count() - 1),
+                            AddTabTypes::ADD_NONE);
+  }
+  [self applyActiveTab];
+}
+
+- (void)applyActiveTab {
+  BrowserWindowInterface* browser = self.browser;
+  content::WebContents* contents = _activeTab.contents;
+  if (!browser || !contents) {
+    return;
+  }
+  base::AutoReset<bool> changing(&g_bridge_changing, true);
+  TabStripModel* strip = browser->GetTabStripModel();
+  int index = strip->GetIndexOfWebContents(contents);
+  if (index != TabStripModel::kNoTab && index != strip->active_index()) {
+    strip->ActivateTabAt(index);
+  }
+}
+
+// Chrome selected another tab (one it opened, the opener of a closed tab, a
+// page that asked to be shown). The shell's choice is restored once the
+// change is done, unless the shell chose that tab meanwhile.
+- (void)restoreActiveTabLater {
+  if (_activationPosted || _hidden) {
+    return;
+  }
+  _activationPosted = YES;
+  __weak ECWindow* weakSelf = self;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{
+        ECWindow* window = weakSelf;
+        window->_activationPosted = NO;
+        [window applyActiveTab];
+      }));
+}
+
+// A change Chrome made: a page it placed here (window.open(), a link Chrome
+// opened itself, a settings page), a tab it deleted (window.close(), a tab
+// that only downloaded), or its own choice of active tab.
+- (void)stripDidChange:(const TabStripModelChange&)change
+             selection:(const TabStripSelectionChange&)selection {
+  switch (change.type()) {
+    case TabStripModelChange::kInserted:
+      for (const TabStripModelChange::ContentsWithIndex& inserted :
+           change.GetInsert()->contents) {
+        [self chromeInsertedContents:inserted.contents atIndex:inserted.index];
+      }
+      break;
+    case TabStripModelChange::kRemoved:
+      for (const TabStripModelChange::RemovedTab& removed :
+           change.GetRemove()->contents) {
+        if (TabRemoveReasonUtils::WillDeleteTab(removed.remove_reason)) {
+          [[ECWebContents fromContents:removed.contents] tabWillBeDeleted];
+        }
+      }
+      break;
+    case TabStripModelChange::kReplaced:
+      [[ECWebContents fromContents:change.GetReplace()->old_contents]
+          tabWillBeDeleted];
+      break;
+    case TabStripModelChange::kMoved:
+    case TabStripModelChange::kSelectionOnly:
+      break;
+  }
+  if (selection.active_tab_changed()) {
+    [self restoreActiveTabLater];
+  }
+}
+
+// The page is wrapped (window.open() pages already are, before they
+// navigate) and the shell takes it in, at once so that its scripts are in
+// place before the page commits. A page Chrome put in the hidden window gets
+// a window of its own, which the shell is told of as a window Chrome opened.
+- (void)chromeInsertedContents:(content::WebContents*)contents
+                       atIndex:(int)index {
+  ECWebContents* tab = [ECWebContents fromContents:contents]
+                           ?: [ECWebContents wrapContents:contents
+                                                   opener:nil
+                                                  context:_context];
+  [tab attachToTab];
+  if (_hidden) {
+    __weak ECBrowserContext* context = _context;
+    __weak ECWebContents* weakTab = tab;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(^{
+          [context openWindowForTab:weakTab];
+        }));
+    return;
+  }
+  BrowserWindowInterface* browser = self.browser;
+  [_delegate window:self
+          didAddTab:tab
+            atIndex:index
+             active:browser->GetTabStripModel()->active_index() == index];
+}
+
+// Activate(): Chrome activated the tab of a page that asked to be shown.
+- (void)requestActivationOfActiveTab {
+  BrowserWindowInterface* browser = self.browser;
+  ECWebContents* tab = [ECWebContents
+      fromContents:browser->GetTabStripModel()->GetActiveWebContents()];
+  if ([tab.delegate
+          respondsToSelector:@selector(webContentsDidRequestActivation:)]) {
+    [tab.delegate webContentsDidRequestActivation:tab];
+  }
+  [self restoreActiveTabLater];
+}
+
+// Close(): Chrome closing the browser itself (quitting, closing a profile's
+// browsers) closes the window. Otherwise its strip emptied, which Chrome
+// treats as the start of a close; a window Chrome opened then closes, and any
+// other keeps its browser for its next tab.
+- (void)browserDidAskToClose:(BOOL)chromeClosing {
+  BrowserWindowInterface* browser = self.browser;
+  if (!browser) {
+    return;
+  }
+  if (chromeClosing) {
+    [self close];
+    return;
+  }
+  UnloadController* unload = UnloadController::From(browser);
+  if (unload->is_attempting_to_close_browser() &&
+      !unload->is_delete_scheduled()) {
+    unload->CancelWindowClose();
+  }
+  if (_chromeOpened && browser->GetTabStripModel()->empty()) {
+    [self close];
+  }
+}
+
+// Destroys the browser as Chrome's windows do once their widget is gone, with
+// its remaining tabs first moved to the hidden window (deleted, for the hidden
+// window itself), so that no page runs unload handlers or is recorded as
+// recently closed.
+- (void)close {
+  [self closeKeepingPages:NO];
+}
+
+- (void)closeKeepingPages:(BOOL)keepingPages {
+  BrowserWindowInterface* browser = self.browser;
+  _closing = YES;
+  [_context removeWindow:self];
+  if (!browser) {
+    return;
+  }
+  TabStripModel* strip = browser->GetTabStripModel();
+  strip->RemoveObserver(_observer.get());
+  _observer.reset();
+  EngineBrowserWindow::From(browser)->set_closing();
+  {
+    base::AutoReset<bool> changing(&g_bridge_changing, true);
+    BrowserWindowInterface* hidden =
+        _hidden ? nullptr : _context.hiddenWindow.browser;
+    while (!strip->empty()) {
+      if (hidden) {
+        TabStripModel* to = hidden->GetTabStripModel();
+        to->InsertDetachedTabAt(to->count(),
+                                strip->DetachTabAtForInsertion(0),
+                                AddTabTypes::ADD_NONE);
+      } else if (keepingPages) {
+        content::WebContents* contents = strip->GetWebContentsAt(0);
+        [[ECWebContents fromContents:contents]
+            keepContents:strip->DetachWebContentsAtForInsertion(0)];
+      } else {
+        [[ECWebContents fromContents:strip->GetWebContentsAt(0)]
+            tabWillBeDeleted];
+        strip->DetachAndDeleteWebContentsAt(0);
+      }
     }
   }
-  last = std::move(state);
-  if (!changed.empty()) {
-    DispatchEvent(ProfileOf(contents), extensions::events::TABS_ON_UPDATED,
-                  tabs::OnUpdated::kEventName, base::ListValue(),
-                  base::BindRepeating(&WillDispatchTabEvent,
-                                      contents->GetWeakPtr(),
-                                      std::move(changed)));
-  }
+  UnloadController* unload = UnloadController::From(browser);
+  unload->set_force_skip_warning_user_on_close(true);
+  unload->OnWindowClosing();
+  BrowserManagerService::SynchronouslyDestroyBrowser(browser);
 }
 
-- (void)tabWillClose:(ECWebContents*)tab {
-  NSMutableArray<ECWebContents*>* tabs = [_tabs mutableCopy];
-  [tabs removeObject:tab];
-  _tabs = tabs;
-  [self removeTab:tab windowClosing:NO];
+// Deletes the tab now, or on a later task while a strip tells its observers
+// of a change.
++ (void)deleteContents:(content::WebContents*)contents {
+  base::WeakPtr<content::WebContents> weak = contents->GetWeakPtr();
+  auto remove = [](base::WeakPtr<content::WebContents> contents) {
+    if (!contents) {
+      return;
+    }
+    base::AutoReset<bool> changing(&g_bridge_changing, true);
+    TabStripModel* strip = tabs::TabInterface::GetFromContents(contents.get())
+                               ->GetBrowserWindowInterface()
+                               ->GetTabStripModel();
+    strip->DetachAndDeleteWebContentsAt(
+        strip->GetIndexOfWebContents(contents.get()));
+  };
+  if (!StripIsNotifying()) {
+    remove(weak);
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(remove, weak));
 }
 
-- (void)close {
-  for (ECWebContents* tab in _tabs) {
-    [self removeTab:tab windowClosing:YES];
-  }
-  _tabs = @[];
-  _bridge.reset();
+// Appends a page the bridge made to the hidden window, in the background,
+// which gives it its tab features.
+- (void)appendContents:(std::unique_ptr<content::WebContents>)contents {
+  base::AutoReset<bool> changing(&g_bridge_changing, true);
+  TabStripModel* strip = self.browser->GetTabStripModel();
+  strip->AppendTab(std::make_unique<tabs::TabModel>(std::move(contents), strip),
+                   /*foreground=*/false);
 }
 
 @end

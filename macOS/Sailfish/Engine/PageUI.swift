@@ -1,6 +1,5 @@
 import AppKit
 @preconcurrency import EngineCore
-import UniformTypeIdentifiers
 
 extension Engine {
   // Chrome's permission keys: the site controls title, the prompt wording and an icon.
@@ -38,8 +37,6 @@ extension Engine {
     "web_printing": ("Printing", "Print", "printer.fill"),
     "window_management": ("Window Management", "Manage windows on all your displays", "macwindow.on.rectangle"),
   ]
-
-  private static let wildcardTypes: [String: UTType] = ["image/*": .image, "audio/*": .audio, "video/*": .movie]
 
   func webContents(
     _ contents: ECWebContents, requestsPermissions permissions: [String], forOrigin origin: URL,
@@ -89,26 +86,10 @@ extension Engine {
     }
   }
 
-  func webContents(
-    _ contents: ECWebContents, runFileChooserWithAcceptTypes acceptTypes: [String], allowsMultiple: Bool,
-    directory: Bool, completionHandler: @escaping ([URL]?) -> Void
-  ) {
-    if defers(contents, {
-      self.webContents(
-        contents, runFileChooserWithAcceptTypes: acceptTypes, allowsMultiple: allowsMultiple, directory: directory,
-        completionHandler: completionHandler)
-    }) { return }
-    guard let tab = tab(of: contents) else { return completionHandler(nil) }
-    let panel = NSOpenPanel()
-    panel.canChooseFiles = !directory
-    panel.canChooseDirectories = directory
-    panel.allowsMultipleSelection = allowsMultiple
-    panel.allowedContentTypes = acceptTypes.compactMap {
-      $0.hasPrefix(".") ? UTType(filenameExtension: String($0.dropFirst())) : Self.wildcardTypes[$0] ?? UTType(mimeType: $0)
-    }
-    present(panel, for: tab, { panel.beginSheetModal(for: $0, completionHandler: $1) }) {
-      completionHandler($0 == .OK ? panel.urls : nil)
-    }
+  // The engine withdrew the dialog (its page navigated or was hidden); its answer no longer counts.
+  func webContentsDidDismissJavaScriptDialog(_ contents: ECWebContents) {
+    guard let tab = tab(of: contents) else { return }
+    dialogs[tab] = nil
   }
 
   // Shows `sheet` on the tab's window once the tab is on screen; a closed tab is answered with `.abort`.
@@ -204,7 +185,8 @@ extension Engine {
     if selections[tab] != selection { selections[tab] = selection }
   }
 
-  func webContentsDidRequestClose(_ contents: ECWebContents) {
+  // Chrome closed the page (window.close(), a tab that only downloaded); its tab goes.
+  func webContentsDidClose(_ contents: ECWebContents) {
     closeRequested(by: contents)
   }
 

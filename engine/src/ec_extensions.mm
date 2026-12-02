@@ -321,7 +321,7 @@ class PopupDelegate : public extensions::ExtensionViewHost::Delegate {
     return [window_.delegate window:window_
                      openTabWithURL:net::NSURLWithGURL(params.url)
                              active:params.disposition !=
-                                    WindowOpenDisposition::NEW_BACKGROUND_TAB]
+                                    WindowOpenDisposition::kNewBackgroundTab]
         .contents;
   }
 

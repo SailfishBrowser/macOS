@@ -1,0 +1,77 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the embedder create browser windows
+
+A Browser takes its window from BrowserWindow::CreateBrowserWindow(), which
+makes a WebUIBrowserWindow or a BrowserView, both Views windows. The
+create params' custom window is the only other route and is test-only
+(CHECK_IS_TEST in Browser's constructor). EngineCore shows each Browser's
+tabs in its own AppKit windows, so CreateBrowserWindow() now asks a factory
+the embedder sets first. A factory that returns null leaves the window to
+Chrome, which keeps Chrome's DevTools windows Views windows.
+---
+diff --git a/chrome/browser/ui/browser_window.h b/chrome/browser/ui/browser_window.h
+--- a/chrome/browser/ui/browser_window.h
++++ b/chrome/browser/ui/browser_window.h
+@@ -429,6 +429,16 @@ class BrowserWindow : public ui::BaseWindow {
+                       bool user_gesture,
+                       bool in_tab_dragging);
+ 
++  // Lets an embedder supply the window of a browser. CreateBrowserWindow()
++  // asks the factory first, and a factory that returns null leaves the window
++  // to Chrome.
++  using EmbedderFactory = base::RepeatingCallback<
++      std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
++          BrowserWindowInterface* browser,
++          bool user_gesture,
++          bool in_tab_dragging)>;
++  static void SetEmbedderFactory(EmbedderFactory factory);
++
+   virtual void ShowAvatarBubbleFromAvatarButton(bool is_source_accelerator) = 0;
+ 
+   // Shows User Happiness Tracking Survey's dialog after the survey associated
+diff --git a/chrome/browser/ui/views/frame/browser_window_factory.cc b/chrome/browser/ui/views/frame/browser_window_factory.cc
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -4,6 +4,8 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+@@ -27,11 +29,33 @@
+ #include "chromeos/components/kiosk/kiosk_utils.h"
+ #endif
+ 
++namespace {
++
++BrowserWindow::EmbedderFactory& GetEmbedderFactory() {
++  static base::NoDestructor<BrowserWindow::EmbedderFactory> factory;
++  return *factory;
++}
++
++}  // namespace
++
++// static
++void BrowserWindow::SetEmbedderFactory(EmbedderFactory factory) {
++  GetEmbedderFactory() = std::move(factory);
++}
++
+ // static
+ std::unique_ptr<BrowserWindow, BrowserWindowDeleter>
+ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+                                    bool user_gesture,
+                                    bool in_tab_dragging) {
++  if (GetEmbedderFactory()) {
++    std::unique_ptr<BrowserWindow, BrowserWindowDeleter> window =
++        GetEmbedderFactory().Run(browser, user_gesture, in_tab_dragging);
++    if (window) {
++      return window;
++    }
++  }
++
+   if (webui_browser::IsWebUIBrowserEnabled() &&
+       browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(

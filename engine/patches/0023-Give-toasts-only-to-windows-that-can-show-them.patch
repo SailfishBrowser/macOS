@@ -1,0 +1,29 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Give toasts only to windows that can show them
+
+ToastService is created for every normal and app window, and its toasts
+are Views anchored in the window's Views. A window that is neither a
+BrowserView nor a WebUIBrowserWindow has no such anchor, and the toast
+controller treats that case as test-only (CHECK_IS_TEST), so a toast in an
+EngineCore window would crash the browser. Such a window now gets no toast
+service, as InitPostWindowConstruction() already does for the zoom bubble.
+Popup windows have never had one, so every caller already reads a missing
+toast controller as "no toast".
+---
+diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+--- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
++++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+@@ -949,8 +949,11 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+           *browser, browser, browser->GetTabStripModel(),
+           browser->GetSessionID(), browser->GetType());
+ 
+-  if (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL ||
+-      browser->GetType() == BrowserWindowInterface::Type::TYPE_APP) {
++  // A toast is Views UI anchored in the window's Views, so a window without
++  // them gets no toast service, as a popup window has none.
++  if ((browser_view || webui_browser_window) &&
++      (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL ||
++       browser->GetType() == BrowserWindowInterface::Type::TYPE_APP)) {
+     toast_service_ =
+         GetUserDataFactory().CreateInstance<ToastService>(*browser, browser);
+   }

@@ -1,0 +1,74 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the browser window handle a tab's context menu
+
+BrowserWebContentsDelegate is every tab's WebContentsDelegate and leaves
+HandleContextMenu() to its default, so Chrome's own context menu shows for
+every tab of a browser. EngineCore's windows let the shell build its own
+menu, which the bridge did as the tabs' delegate before they were in a
+browser. The delegate now asks the browser window first. Chrome's windows
+answer false, so their menus do not change.
+---
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -921,6 +921,12 @@ bool BrowserWebContentsDelegate::TakeFocus(content::WebContents* source,
+   return false;
+ }
+ 
++bool BrowserWebContentsDelegate::HandleContextMenu(
++    content::RenderFrameHost& render_frame_host,
++    const content::ContextMenuParams& params) {
++  return window_->HandleContextMenu(render_frame_host, params);
++}
++
+ bool BrowserWebContentsDelegate::DidAddMessageToConsole(
+     content::WebContents* source,
+     blink::mojom::ConsoleMessageLevel log_level,
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -137,6 +137,8 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+                           const ui::Event& event) override;
+   void ContentsZoomChange(bool zoom_in) override;
+   bool TakeFocus(content::WebContents* source, bool reverse) override;
++  bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
++                         const content::ContextMenuParams& params) override;
+   bool DidAddMessageToConsole(content::WebContents* source,
+                               blink::mojom::ConsoleMessageLevel log_level,
+                               const std::u16string& message,
+diff --git a/chrome/browser/ui/browser_window.h b/chrome/browser/ui/browser_window.h
+--- a/chrome/browser/ui/browser_window.h
++++ b/chrome/browser/ui/browser_window.h
+@@ -51,6 +51,7 @@ class EyeDropper;
+ class EyeDropperListener;
+ class RenderFrameHost;
+ class WebContents;
++struct ContextMenuParams;
+ struct DropData;
+ enum class KeyboardEventProcessingResult;
+ }  // namespace content
+@@ -407,6 +408,11 @@ class BrowserWindow : public ui::BaseWindow {
+   virtual bool HandleKeyboardEvent(
+       const input::NativeWebKeyboardEvent& event) = 0;
+ 
++  // Lets the window show a tab's context menu in place of Chrome's. Returns
++  // whether it did; Chrome's own windows do not.
++  virtual bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
++                                 const content::ContextMenuParams& params);
++
+   // Construct a FindBar implementation for the |browser|.
+   virtual std::unique_ptr<FindBar> CreateFindBar() = 0;
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_window_factory.cc b/chrome/browser/ui/views/frame/browser_window_factory.cc
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -142,3 +142,9 @@ BrowserWindow* BrowserWindow::FromBrowser(BrowserWindowInterface* browser) {
+   return const_cast<BrowserWindow*>(
+       FromBrowser(static_cast<const BrowserWindowInterface*>(browser)));
+ }
++
++bool BrowserWindow::HandleContextMenu(
++    content::RenderFrameHost& render_frame_host,
++    const content::ContextMenuParams& params) {
++  return false;
++}

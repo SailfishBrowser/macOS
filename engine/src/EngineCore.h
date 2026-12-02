@@ -6,8 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class ECWebContents;
 
-// Chrome never opens its own browser windows. These are posted on the main
-// thread instead. The URLs another app or Handoff asks to open, as the
+// Chrome opens no browser window of its own for these. They are posted on the
+// main thread instead. The URLs another app or Handoff asks to open, as the
 // notification's object (NSArray<NSURL*>*):
 EC_EXPORT extern NSNotificationName const ECEngineOpenURLsNotification;
 // A click on the Dock icon. AppKit unminimizes a window if none is visible;
@@ -106,6 +106,19 @@ EC_EXPORT
 @end
 
 @class ECCookie;
+@class ECWindow;
+
+@protocol ECBrowserContextWindowDelegate <NSObject>
+// Chrome opened a window for a page: a script's window.open() with window
+// features (`popup` YES), or a page Chrome placed when the profile had no
+// window for it. Its tab follows through the window delegate's
+// window:didAddTab:atIndex:active:, so set the window's delegate here. The
+// context keeps the window until it is closed; it closes itself once its
+// last tab leaves.
+- (void)browserContext:(ECBrowserContext*)context
+         didOpenWindow:(ECWindow*)window
+                 popup:(BOOL)popup;
+@end
 
 @protocol ECCookieDelegate <NSObject>
 // A cookie under one of the context's observedCookieDomains was set
@@ -138,13 +151,15 @@ EC_EXPORT
 // from its profile.
 @property BOOL httpsOnlyModeEnabled;
 @property(weak, nullable) id<ECExtensionsDelegate> extensionsDelegate;
+@property(weak, nullable) id<ECBrowserContextWindowDelegate> windowDelegate;
 // Changes to cookies under these registrable domains (the domain itself or
 // any subdomain) are reported to cookieDelegate, on the main thread. Empty,
 // the default, observes nothing.
 @property(weak, nullable) id<ECCookieDelegate> cookieDelegate;
 @property(copy) NSArray<NSString*>* observedCookieDomains;
-// Closes the context's web contents, then releases the profile. Closing an
-// incognito context discards its data.
+// Closes the context's web contents and windows, then releases the profile.
+// Closing an incognito context discards its data. A closed context makes no
+// more web contents or windows.
 - (void)close;
 // Has Chrome delete the profile at `path` and its data: at once if it is
 // not loaded, otherwise when Chrome next starts. Close its context first.
@@ -442,21 +457,17 @@ EC_EXPORT
       completionHandler:(void (^)(BOOL allow))completionHandler;
 // `text` is the prompt's answer. Without this method alerts return at once,
 // confirms and prompts return false and pages are left without asking.
+// Chrome withdraws a confirm or prompt when its page navigates or is hidden
+// (a tab or space switch), and reports it to
+// webContentsDidDismissJavaScriptDialog:.
 - (void)webContents:(ECWebContents*)contents
     runJavaScriptDialog:(ECJavaScriptDialogType)type
                 message:(NSString*)message
             defaultText:(NSString*)defaultText
       completionHandler:(void (^)(BOOL accepted, NSString* text))completionHandler;
-// `acceptTypes` are the input's accept values (".png", "image/*"), empty for
-// any file. With `directory`, the user picks one directory, whose files are
-// uploaded. Nil or no URLs cancels, as does not implementing this method.
-- (void)webContents:(ECWebContents*)contents
-    runFileChooserWithAcceptTypes:(NSArray<NSString*>*)acceptTypes
-                   allowsMultiple:(BOOL)allowsMultiple
-                        directory:(BOOL)directory
-                completionHandler:
-                    (void (^)(NSArray<NSURL*>* _Nullable fileURLs))
-                        completionHandler;
+// The engine withdrew the dialog runJavaScriptDialog: asked for; the shell
+// takes it down. Its completion handler is ignored from now on.
+- (void)webContentsDidDismissJavaScriptDialog:(ECWebContents*)contents;
 // The page's load progress changed, 0 to 1; 1 once the load finished.
 - (void)webContents:(ECWebContents*)contents
     didChangeLoadProgress:(double)progress;
@@ -477,10 +488,11 @@ EC_EXPORT
 // The pointer moved onto a link (its URL) or off it (nil).
 - (void)webContents:(ECWebContents*)contents
     didUpdateTargetURL:(nullable NSURL*)URL;
-// The page closed itself (window.close()), or a new tab only downloaded
-// (it started a download before committing anything). The shell closes the
-// web contents.
-- (void)webContentsDidRequestClose:(ECWebContents*)contents;
+// Chrome closed the page: it closed itself (window.close()), a new tab only
+// downloaded (it started a download before committing anything), or an
+// extension closed it through Chrome. The web contents is closed already;
+// the shell removes its tab.
+- (void)webContentsDidClose:(ECWebContents*)contents;
 // The page asked to be shown, e.g. by its Picture in Picture window's back to
 // tab button. The shell selects its tab.
 - (void)webContentsDidRequestActivation:(ECWebContents*)contents;
@@ -576,6 +588,7 @@ EC_EXPORT
 @interface ECWebContents : NSObject
 - (instancetype)initWithBrowserContext:(ECBrowserContext*)context;
 - (instancetype)init NS_UNAVAILABLE;
+@property(readonly) ECBrowserContext* browserContext;
 
 // The page's view. Once the web contents is closed it is detached and empty;
 // URL and favicon are then nil, the title empty, the flags NO, loadProgress
@@ -796,9 +809,8 @@ EC_EXPORT
 - (void)didSelectMatch:(ECAutocompleteMatch*)match;
 @end
 
-@class ECWindow;
-
-// What extensions ask of a window's tabs (chrome.tabs).
+// What extensions ask of a window's tabs (chrome.tabs), and the pages Chrome
+// puts in a window.
 @protocol ECWindowDelegate <NSObject>
 // Opens a tab loading `url`: the shell creates the web contents, adds it to
 // the window's tabs and returns it, or returns nil if it opened none.
@@ -807,23 +819,36 @@ EC_EXPORT
                            active:(BOOL)active;
 - (void)window:(ECWindow*)window activateTab:(ECWebContents*)contents;
 - (void)window:(ECWindow*)window closeTab:(ECWebContents*)contents;
+// Chrome put a page in the window at `index`: a script's window.open() page,
+// with its opener, or a page Chrome opened itself (a settings page). It has
+// the opener's delegate, scripts and message objects, if any. Sent before the
+// page can commit; the shell adds it to its tabs, or closes it.
+- (void)window:(ECWindow*)window
+     didAddTab:(ECWebContents*)contents
+       atIndex:(NSInteger)index
+        active:(BOOL)active;
 @end
 
-// A shell window as extensions see it (chrome.windows), holding tabs
-// (chrome.tabs). Extensions are told of the changes the shell makes.
+// A shell window, holding tabs: a Chrome browser whose tab strip follows
+// `tabs`, which extensions see as a window (chrome.windows) of tabs
+// (chrome.tabs). Chrome's event routers tell extensions of its changes.
 EC_EXPORT
 @interface ECWindow : NSObject
-- (instancetype)initWithBrowserContext:(ECBrowserContext*)context;
+// nil when the context's profile can open no windows (Chrome is quitting).
+- (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context;
 - (instancetype)init NS_UNAVAILABLE;
 @property(weak, nullable) id<ECWindowDelegate> delegate;
-// The window's tabs in order; a web contents is in at most one window. A
-// closed web contents leaves its window.
+// The window's tabs in order; a web contents is in at most one window, and a
+// tab left out goes back to no window. A closed web contents leaves its
+// window.
 @property(nonatomic, copy) NSArray<ECWebContents*>* tabs;
 // One of `tabs`.
 @property(nonatomic, weak, nullable) ECWebContents* activeTab;
 // Set when the window becomes and stops being key. Extensions' current
 // window is the focused one, else the one focused last.
 @property(nonatomic, getter=isFocused) BOOL focused;
+// Moves the tabs to no window and closes the browser, running no unload
+// handlers. A window released without close closes itself.
 - (void)close;
 @end
 

@@ -1,0 +1,65 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the browser window answer repost and hung-page prompts
+
+BrowserWebContentsDelegate shows a web-modal dialog when a reload would
+resend a form (TabModalConfirmDialog) and when a page stops responding
+(HungRendererDialogView). A web-modal dialog needs the window's dialog
+host, and EngineCore's windows have none, as they have no Views, so either
+would crash the browser at the host check. The delegate now asks the
+browser window first. Chrome's windows answer false and keep their
+dialogs.
+---
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -998,6 +998,9 @@ bool BrowserWebContentsDelegate::ShouldFocusPageAfterCrash(
+ 
+ void BrowserWebContentsDelegate::ShowRepostFormWarningDialog(
+     content::WebContents* source) {
++  if (window_->HandleRepostFormWarning(source)) {
++    return;
++  }
+   TabModalConfirmDialog::Create(
+       std::make_unique<RepostFormWarningController>(source), source);
+ }
+@@ -1166,6 +1169,9 @@ void BrowserWebContentsDelegate::RendererUnresponsive(
+     content::WebContents* source,
+     content::RenderWidgetHost* render_widget_host,
+     base::RepeatingClosure hang_monitor_restarter) {
++  if (window_->HandleRendererUnresponsive(source)) {
++    return;
++  }
+   // Don't show the page hung dialog when a HTML popup hangs because
+   // the dialog will take the focus and immediately close the popup.
+   content::RenderWidgetHostView* view = render_widget_host->GetView();
+diff --git a/chrome/browser/ui/browser_window.h b/chrome/browser/ui/browser_window.h
+--- a/chrome/browser/ui/browser_window.h
++++ b/chrome/browser/ui/browser_window.h
+@@ -418,6 +418,12 @@ class BrowserWindow : public ui::BaseWindow {
+   virtual void UpdateTargetURL(content::WebContents* contents,
+                                const GURL& url) {}
+ 
++  // Lets the window answer a page's request to resend a form (a reload of a
++  // POST result) and a page that stopped responding, in place of Chrome's
++  // web-modal dialogs. Each returns whether it did; Chrome's windows do not.
++  virtual bool HandleRepostFormWarning(content::WebContents* contents);
++  virtual bool HandleRendererUnresponsive(content::WebContents* contents);
++
+   // Construct a FindBar implementation for the |browser|.
+   virtual std::unique_ptr<FindBar> CreateFindBar() = 0;
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_window_factory.cc b/chrome/browser/ui/views/frame/browser_window_factory.cc
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -148,3 +148,11 @@ bool BrowserWindow::HandleContextMenu(
+     const content::ContextMenuParams& params) {
+   return false;
+ }
++
++bool BrowserWindow::HandleRepostFormWarning(content::WebContents* contents) {
++  return false;
++}
++
++bool BrowserWindow::HandleRendererUnresponsive(content::WebContents* contents) {
++  return false;
++}

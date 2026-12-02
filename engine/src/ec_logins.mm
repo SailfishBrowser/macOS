@@ -1,6 +1,8 @@
 #import "engine_core/ec_browser_context_private.h"
 
 #include <algorithm>
+#include <optional>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -114,21 +116,25 @@ password_manager::PasswordFormDigest DigestForURL(const GURL& url) {
 }
 
 + (NSArray<ECPassword*>*)passwordsFromCSV:(NSString*)CSV {
-  password_manager::CSVPasswordSequence sequence(base::SysNSStringToUTF8(CSV));
+  std::string csv = base::SysNSStringToUTF8(CSV);
+  auto sequence = password_manager::CSVPasswordSequence::Create(csv);
   NSMutableArray<ECPassword*>* passwords = [NSMutableArray array];
-  for (const password_manager::CSVPassword& row : sequence) {
-    if (row.GetParseStatus() != password_manager::CSVPassword::Status::kOK ||
-        !row.GetURL().has_value()) {
+  if (!sequence.has_value()) {
+    return passwords;
+  }
+  while (std::optional<password_manager::CSVPassword> row =
+             sequence->NextPassword()) {
+    if (row->GetParseStatus() != password_manager::CSVPassword::Status::kOK ||
+        !row->GetURL().has_value()) {
       continue;
     }
-    [passwords
-        addObject:[[ECPassword alloc]
-                      initWithURLString:base::SysUTF8ToNSString(
-                                            row.GetURL()->spec())
-                               username:base::SysUTF8ToNSString(
-                                            row.GetUsername())
-                               password:base::SysUTF8ToNSString(
-                                            row.GetPassword())]];
+    [passwords addObject:[[ECPassword alloc]
+                             initWithURLString:base::SysUTF8ToNSString(
+                                                   row->GetURL()->spec())
+                                      username:base::SysUTF8ToNSString(
+                                                   row->GetUsername())
+                                      password:base::SysUTF8ToNSString(
+                                                   row->GetPassword())]];
   }
   return passwords;
 }

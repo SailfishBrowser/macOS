@@ -7,16 +7,16 @@ Headers and Modules directories so Swift can import EngineCore.
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -1340,6 +1340,7 @@
+@@ -1359,6 +1359,7 @@ if (is_win) {
        "//components/policy:generated",
        "//components/webapps/isolated_web_apps:scheme",
        "//content/public/app",
 +      "//engine_core",
        "//third_party/cld_3/src/src:cld_3",
      ]
-
-@@ -1371,8 +1372,10 @@
-
+ 
+@@ -1387,8 +1388,10 @@ if (is_win) {
+ 
      framework_version = chrome_framework_version
      framework_contents = [
 +      "Headers",
