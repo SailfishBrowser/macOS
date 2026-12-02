@@ -573,8 +573,9 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
 
 // TabModalDialogManager's delegate for EngineCore's tabs (patches/0026).
 // Every dialog goes to the shell, as before the tabs were in browsers: a
-// background tab's dialog is not held back, and each tab asks its own
-// leave-page questions, since the shell decides what to show.
+// background tab's dialog is not held back, a hidden tab's dialog stays until
+// the user answers it, and each tab asks its own leave-page questions, since
+// the shell decides what to show.
 class JavaScriptDialogDelegate
     : public javascript_dialogs::TabModalDialogManagerDelegate {
  public:
@@ -596,6 +597,7 @@ class JavaScriptDialogDelegate
                                std::move(dialog_callback));
   }
 
+  bool KeepsDialogsWhenHidden() override { return true; }
   bool RunsBeforeUnloadDialogs() override { return true; }
 
   base::WeakPtr<javascript_dialogs::TabModalDialogView>

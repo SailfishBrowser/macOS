@@ -106,8 +106,8 @@ Upstream changes (`patches/`):
 24. Let the browser window handle a tab's context menu (the shell's menu).
 25. Tell the browser window about a hovered link.
 26. Let the embedder present a tab's JavaScript dialogs (a
-    `TabModalDialogManagerDelegate` factory in `TabFeatures`), and ask a
-    tab's leave-page questions per tab.
+    `TabModalDialogManagerDelegate` factory in `TabFeatures`), ask a tab's
+    leave-page questions per tab and keep a hidden tab's dialog.
 27. Let the embedder turn off the session and tab restore services.
 28. Let the browser window answer repost and hung-page prompts, whose
     Chrome dialogs are web-modal.
@@ -156,9 +156,10 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
 - JavaScript dialogs: a tab's `TabModalDialogManager` asks the bridge's
   delegate (patches/0026), which asks the shell for every alert, confirm,
   prompt and leave-page question, a background tab's too. Each tab asks its
-  own leave-page questions, so one left unanswered holds back no other tab.
-  Chrome withdraws a dialog when its page navigates, and a confirm or prompt
-  when its page is hidden, and the shell hears of it through
+  own leave-page questions, so one left unanswered holds back no other tab,
+  and a dialog stays open while its tab is hidden (a tab or space switch)
+  until the user answers it. Chrome withdraws a dialog when its page
+  navigates, and the shell hears of it through
   `webContentsDidDismissJavaScriptDialog:`. Answers reach Chrome on a later
   task, so the shell may answer at once. The dialogs of pages outside tabs
   are Chrome's app-modal dialogs, whose view factory the bridge replaces: a

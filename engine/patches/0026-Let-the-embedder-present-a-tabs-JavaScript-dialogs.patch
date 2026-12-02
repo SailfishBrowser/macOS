@@ -11,10 +11,12 @@ a discarded tab), and uses Chrome's delegate when no factory is set.
 
 The manager always asked leave-page questions through Chrome's app-modal
 dialog, whose one queue serves the whole app, so a question left unanswered
-in one tab held back every other tab's. A delegate can now ask the
-leave-page question itself (RunsBeforeUnloadDialogs,
-CreateBeforeUnloadDialog), which the manager withdraws as it does its other
-dialogs. Chrome's delegates do not.
+in one tab held back every other tab's. It closed a tab's confirm or prompt
+when the tab was hidden, while the embedder keeps a hidden tab's dialog
+until the user answers it. A delegate can now ask the leave-page question
+itself (RunsBeforeUnloadDialogs, CreateBeforeUnloadDialog), which the
+manager withdraws as it does its other dialogs, and keep dialogs open while
+the tab is hidden (KeepsDialogsWhenHidden). Chrome's delegates do neither.
 ---
 diff --git a/chrome/browser/ui/tabs/public/tab_features.h b/chrome/browser/ui/tabs/public/tab_features.h
 --- a/chrome/browser/ui/tabs/public/tab_features.h
@@ -125,10 +127,14 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/compone
  #include "base/strings/stringprintf.h"
  #include "components/javascript_dialogs/app_modal_dialog_manager.h"
  #include "components/javascript_dialogs/tab_modal_dialog_view.h"
-@@ -32,8 +33,21 @@ AppModalDialogManager* GetAppModalDialogManager() {
+@@ -32,8 +33,25 @@ AppModalDialogManager* GetAppModalDialogManager() {
  
  }  // namespace
  
++bool TabModalDialogManagerDelegate::KeepsDialogsWhenHidden() {
++  return false;
++}
++
 +bool TabModalDialogManagerDelegate::RunsBeforeUnloadDialogs() {
 +  return false;
 +}
@@ -147,7 +153,7 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/compone
  }
  
  void TabModalDialogManager::BrowserActiveStateChanged() {
-@@ -224,6 +238,16 @@ void TabModalDialogManager::RunBeforeUnloadDialog(
+@@ -224,6 +242,16 @@ void TabModalDialogManager::RunBeforeUnloadDialog(
    // - they can be requested for many tabs at the same time
    // and therefore auto-dismissal is inappropriate for them.
  
@@ -164,7 +170,7 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/compone
    return GetAppModalDialogManager()->RunBeforeUnloadDialogWithOptions(
        web_contents, render_frame_host, is_reload, delegate_->IsApp(),
        std::move(callback));
-@@ -233,6 +257,10 @@ bool TabModalDialogManager::HandleJavaScriptDialog(
+@@ -233,6 +261,10 @@ bool TabModalDialogManager::HandleJavaScriptDialog(
      content::WebContents* web_contents,
      bool accept,
      const std::u16string* prompt_override) {
@@ -175,7 +181,7 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/compone
    if (dialog_ || pending_dialog_) {
      CloseDialog(DismissalCause::kHandleDialogCalled, accept,
                  prompt_override ? *prompt_override : dialog_->GetUserInput());
-@@ -247,6 +275,7 @@ bool TabModalDialogManager::HandleJavaScriptDialog(
+@@ -247,6 +279,7 @@ bool TabModalDialogManager::HandleJavaScriptDialog(
  void TabModalDialogManager::CancelDialogs(content::WebContents* web_contents,
                                            bool reset_state) {
    CloseDialog(DismissalCause::kCancelDialogsCalled, false, std::u16string());
@@ -183,7 +189,19 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/compone
  
    // Cancel any app-modal dialogs being run by the app-modal dialog system.
    return GetAppModalDialogManager()->CancelDialogs(web_contents, reset_state);
-@@ -369,6 +398,19 @@ void TabModalDialogManager::CloseDialog(DismissalCause cause,
+@@ -310,8 +343,9 @@ void TabModalDialogManager::LogDialogDismissalCause(DismissalCause cause) {
+ }
+ 
+ void TabModalDialogManager::HandleTabSwitchAway(DismissalCause cause) {
+-  if (!dialog_ || content::DevToolsAgentHost::IsDebuggerAttached(
+-                      WebContentsObserver::web_contents())) {
++  if (!dialog_ || delegate_->KeepsDialogsWhenHidden() ||
++      content::DevToolsAgentHost::IsDebuggerAttached(
++          WebContentsObserver::web_contents())) {
+     return;
+   }
+ 
+@@ -369,6 +403,19 @@ void TabModalDialogManager::CloseDialog(DismissalCause cause,
    delegate_->DidCloseDialog();
  }
  
@@ -235,10 +253,14 @@ diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.h b/componen
 diff --git a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
 --- a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
 +++ b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
-@@ -50,6 +50,18 @@ class TabModalDialogManagerDelegate {
+@@ -50,6 +50,22 @@ class TabModalDialogManagerDelegate {
  
    // Returns true if the dialog can be shown as a modal UI.
    virtual bool CanShowModalUI() = 0;
++
++  // Returns true to keep a tab's dialog open while the tab is hidden, which
++  // Chrome's delegates do not.
++  virtual bool KeepsDialogsWhenHidden();
 +
 +  // Returns true to ask a tab's leave-page questions with
 +  // CreateBeforeUnloadDialog() instead of Chrome's app-modal dialog, whose

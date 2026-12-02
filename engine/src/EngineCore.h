@@ -457,9 +457,9 @@ EC_EXPORT
       completionHandler:(void (^)(BOOL allow))completionHandler;
 // `text` is the prompt's answer. Without this method alerts return at once,
 // confirms and prompts return false and pages are left without asking. Each
-// tab asks its own leave-page questions. Chrome withdraws a dialog when its
-// page navigates, and a confirm or prompt when its page is hidden (a tab or
-// space switch), and reports it to webContentsDidDismissJavaScriptDialog:.
+// tab asks its own leave-page questions, and a hidden tab's dialog stays until
+// it is answered. Chrome withdraws a dialog when its page navigates, and
+// reports it to webContentsDidDismissJavaScriptDialog:.
 - (void)webContents:(ECWebContents*)contents
     runJavaScriptDialog:(ECJavaScriptDialogType)type
                 message:(NSString*)message
