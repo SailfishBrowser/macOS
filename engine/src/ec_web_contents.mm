@@ -496,17 +496,20 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
 
 // A tab's alert, confirm, prompt or leave-page question, asked of the web
 // contents' delegate in place of Chrome's Views dialog. It deletes itself
-// once answered or withdrawn. The answer is posted, because the manager
-// takes one only after this dialog is returned to it.
-class TabModalDialog : public javascript_dialogs::TabModalDialogView {
+// once answered or withdrawn, or as its page goes, as Chrome's dialog closes
+// with its tab before the manager expects no dialog. The answer is posted,
+// because the manager takes one only after this dialog is returned to it.
+class TabModalDialog : public javascript_dialogs::TabModalDialogView,
+                       public content::WebContentsObserver {
  public:
   static base::WeakPtr<TabModalDialogView> Run(
-      ECWebContents* owner,
+      content::WebContents* contents,
       ECJavaScriptDialogType type,
       const std::u16string& message,
       const std::u16string& default_text,
       content::JavaScriptDialogManager::DialogClosedCallback callback) {
-    auto* dialog = new TabModalDialog(owner, std::move(callback));
+    auto* dialog = new TabModalDialog(contents, std::move(callback));
+    ECWebContents* owner = dialog->owner_;
     base::WeakPtr<TabModalDialogView> weak = dialog->weak_factory_.GetWeakPtr();
     base::WeakPtr<TabModalDialog> weak_dialog =
         dialog->weak_factory_.GetWeakPtr();
@@ -543,11 +546,15 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
 
   std::u16string GetUserInput() override { return input_; }
 
+  void WebContentsDestroyed() override { CloseDialogWithoutCallback(); }
+
  private:
   TabModalDialog(
-      ECWebContents* owner,
+      content::WebContents* contents,
       content::JavaScriptDialogManager::DialogClosedCallback callback)
-      : owner_(owner), callback_(std::move(callback)) {}
+      : content::WebContentsObserver(contents),
+        owner_([ECWebContents fromContents:contents]),
+        callback_(std::move(callback)) {}
   ~TabModalDialog() override = default;
 
   static void PostAnswer(base::WeakPtr<TabModalDialog> dialog,
@@ -592,7 +599,7 @@ class JavaScriptDialogDelegate
       content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
       base::OnceClosure dialog_closed_callback) override {
     // ECJavaScriptDialogType matches content::JavaScriptDialogType.
-    return TabModalDialog::Run([ECWebContents fromContents:contents_],
+    return TabModalDialog::Run(contents_,
                                static_cast<ECJavaScriptDialogType>(dialog_type),
                                message_text, default_prompt_text,
                                std::move(dialog_callback));
@@ -606,7 +613,7 @@ class JavaScriptDialogDelegate
                            bool is_reload,
                            content::JavaScriptDialogManager::DialogClosedCallback
                                dialog_callback) override {
-    return TabModalDialog::Run([ECWebContents fromContents:contents_],
+    return TabModalDialog::Run(contents_,
                                ECJavaScriptDialogTypeBeforeUnload,
                                std::u16string(), std::u16string(),
                                std::move(dialog_callback));
