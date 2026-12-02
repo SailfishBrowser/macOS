@@ -188,8 +188,10 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   lookalike-site safety tip and the password leak warning are not shown.
 - File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
   sheet on the page's window.
-- Lifecycle: `close` detaches the bridge's observers and deletes the tab
-  (`DetachAndDeleteWebContentsAt`), running no unload handlers and writing
+- Lifecycle: `initWithBrowserContext:` returns nil once the context is
+  closed or quitting has begun. `close` detaches the bridge's observers and
+  deletes the tab (`DetachAndDeleteWebContentsAt`), running no unload
+  handlers and writing
   no recently closed entry; a web contents released without `close` closes
   in `dealloc`, the accessors of a closed one return nil, empty or NO, and
   its view stays, detached. A page Chrome made (window.open()) is kept by its
@@ -282,6 +284,11 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   `getDisplayMedia()` is refused (`prefs::kScreenCaptureAllowed` off), as
   content's defaults did. Camera and microphone requests reach the shell's
   permission prompt.
+- Picture in Picture: Chrome's automatic Picture in Picture is off, both its
+  browser-initiated features and, through each context's default content
+  setting (Block), a site's own `enterpictureinpicture` request, since Chrome
+  would show its prompt in that window. The shell's mini player still puts a
+  video in Picture in Picture through `MediaSession`.
 - Downloads: Chrome's `DownloadManager` and its delegate choose the path
   (`~/Downloads`) and the context reports every download to its
   `downloadDelegate`. Chrome's download bubble sets incognito profiles to
@@ -298,13 +305,15 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
 - Cards: a submitted form holding a new card makes Chrome offer to keep it
   on this Mac, and the bridge hands the offer to the shell with the card's
   network and last four digits (patches/0015), in place of Chrome's save
-  card bubble, which needs a tab interface our tabs lack. The shell answers
+  card bubble, which the browser window's `EngineAutofillBubbleHandler`
+  never shows. The shell answers
   Save, Decline or Ignore, which Chrome receives as accepted, declined or
   nothing at all. Offers Chrome would show only as an icon and offers from a
   page that is not secure are dropped unanswered. The dropdown's "Save card
   for faster checkout" entry, whose dialog crashed without a tab, is not
   offered (patches/0016), "Manage Payment Methods..." opens the Payments
-  settings page as a new tab (patches/0017), and security codes are kept
+  settings page, which Chrome places in a window and the shell adopts as a
+  tab (`window:didAddTab:`), and security codes are kept
   only once the user turns on "Save security codes" (patches/0018).
 - Built-in extensions: `loadBuiltInExtensionAtPath:` registers an unpacked
   extension with the profile's `ComponentLoader` (`AddOrReplace`, the one
@@ -562,7 +571,8 @@ fingerprinting protection left to turn on.
 - Quitting closes no page through Chrome: as Chrome starts closing its
   browsers, the engine destroys its own, keeping their pages alive without
   a tab until the shell closes them on `NSApplicationWillTerminateNotification`
-  (after saving their `sessionState`), so no unload handler runs. ⌘Q quits at once:
+  (after saving their `sessionState`), so no unload handler runs. Incognito
+  pages close first, so their profile outlives them. ⌘Q quits at once:
   Chrome's hold-to-quit panel is off (`browser.confirm_to_quit`), and the
   shell asks before quitting itself.
 
