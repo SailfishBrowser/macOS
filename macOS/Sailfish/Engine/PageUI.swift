@@ -92,6 +92,25 @@ extension Engine {
     dialogs[tab] = nil
   }
 
+  // A Chromium page's HTTP Basic or Digest challenge, in the sheet a WebKit page's uses.
+  @objc(webContents:requestsCredentialForHost:completionHandler:)
+  func webContents(
+    _ contents: ECWebContents, requestsCredentialForHost host: String,
+    completionHandler: @escaping (String?, String?) -> Void
+  ) {
+    if defers(contents, {
+      self.webContents(contents, requestsCredentialForHost: host, completionHandler: completionHandler)
+    }) { return }
+    guard let tab = tab(of: contents) else { return completionHandler(nil, nil) }
+    askCredential(for: tab, host: host) { completionHandler($0?.user, $0?.password) }
+  }
+
+  // The engine withdrew the challenge (the page went away, or another tab answered it); its sheet goes away.
+  func webContentsDidDismissCredentialRequest(_ contents: ECWebContents) {
+    guard let tab = tab(of: contents), let sheet = credentialSheets[tab] else { return }
+    sheet.sheetParent?.endSheet(sheet, returnCode: .abort)
+  }
+
   // A name and password for `host`, nil when cancelled.
   func askCredential(
     for tab: UUID, host: String, completion: @escaping ((user: String, password: String)?) -> Void
@@ -109,8 +128,12 @@ extension Engine {
     alert.addButton(withTitle: "Log In")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
-    present(alert.window, for: tab, { alert.beginSheetModal(for: $0, completionHandler: $1) }) {
-      completion($0 == .alertFirstButtonReturn ? (name.stringValue, password.stringValue) : nil)
+    credentialSheets[tab] = alert.window
+    present(alert.window, for: tab, { alert.beginSheetModal(for: $0, completionHandler: $1) }) { [weak self] response in
+      if self?.credentialSheets[tab] === alert.window {
+        self?.credentialSheets[tab] = nil
+      }
+      completion(response == .alertFirstButtonReturn ? (name.stringValue, password.stringValue) : nil)
     }
   }
 
