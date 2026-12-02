@@ -194,23 +194,8 @@ extension Engine {
   ) {
     if defers(page, { self.webKitPage(page, askCredentialFor: space, completion: completion) }) { return }
     guard let tab = tab(of: page) else { return completion(nil) }
-    let name = NSTextField(frame: NSRect(x: 0, y: 30, width: 240, height: 22))
-    name.placeholderString = "Name"
-    let password = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
-    password.placeholderString = "Password"
-    let fields = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 52))
-    fields.addSubview(name)
-    fields.addSubview(password)
-    let alert = NSAlert()
-    alert.messageText = "Log in to \(space.host)"
-    alert.accessoryView = fields
-    alert.addButton(withTitle: "Log In")
-    alert.addButton(withTitle: "Cancel")
-    alert.window.initialFirstResponder = name
-    present(alert.window, for: tab, { alert.beginSheetModal(for: $0, completionHandler: $1) }) {
-      completion(
-        $0 == .alertFirstButtonReturn
-          ? URLCredential(user: name.stringValue, password: password.stringValue, persistence: .forSession) : nil)
+    askCredential(for: tab, host: space.host) {
+      completion($0.map { URLCredential(user: $0.user, password: $0.password, persistence: .forSession) })
     }
   }
 }

@@ -92,6 +92,28 @@ extension Engine {
     dialogs[tab] = nil
   }
 
+  // A name and password for `host`, nil when cancelled.
+  func askCredential(
+    for tab: UUID, host: String, completion: @escaping ((user: String, password: String)?) -> Void
+  ) {
+    let name = NSTextField(frame: NSRect(x: 0, y: 30, width: 240, height: 22))
+    name.placeholderString = "Name"
+    let password = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
+    password.placeholderString = "Password"
+    let fields = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 52))
+    fields.addSubview(name)
+    fields.addSubview(password)
+    let alert = NSAlert()
+    alert.messageText = "Log in to \(host)"
+    alert.accessoryView = fields
+    alert.addButton(withTitle: "Log In")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = name
+    present(alert.window, for: tab, { alert.beginSheetModal(for: $0, completionHandler: $1) }) {
+      completion($0 == .alertFirstButtonReturn ? (name.stringValue, password.stringValue) : nil)
+    }
+  }
+
   // Shows `sheet` on the tab's window once the tab is on screen; a closed tab is answered with `.abort`.
   func present(
     _ sheet: NSWindow, for tab: UUID,
