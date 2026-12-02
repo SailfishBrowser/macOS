@@ -73,6 +73,8 @@ struct WebEngineClient: Sendable {
   var warmWebKit: @Sendable (_ profile: UUID, _ incognito: Bool, _ url: URL) async -> Void = { _, _, _ in }
   // Makes the Little Sailfish `id` a window holding its page `tab`, for the context's extensions.
   var littleWindow: @Sendable (_ id: UUID, _ profile: UUID, _ tab: UUID) async -> Void
+  // Makes a Peek's page `tab` the active tab of a window of its own while the Peek is open.
+  var peekWindow: @Sendable (_ tab: UUID, _ profile: UUID, _ incognito: Bool) async -> Void = { _, _, _ in }
   var goBack: @Sendable (_ tab: UUID) async -> Void
   var goForward: @Sendable (_ tab: UUID) async -> Void
   // Goes to a history entry of the tab, chosen in a back or forward menu.

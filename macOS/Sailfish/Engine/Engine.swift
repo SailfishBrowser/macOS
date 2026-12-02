@@ -191,11 +191,21 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   // its tab had none, and the viewer left the page blank. While it shows a WebKit page the window has no tab, as a
   // space's window leaves such a tab out.
   func syncLittleWindow(_ id: UUID, profile: UUID, tab: UUID) {
+    syncPageWindow(id, loadedContext(profile, false), tab: tab)
+  }
+
+  // A Peek's page as a window of its own while the Peek is open, as Chrome lets only a window's active tab go full
+  // screen or lock the pointer. The window's id is the page's.
+  func syncPeekWindow(_ tab: UUID, profile: UUID, incognito: Bool) {
+    syncPageWindow(tab, loadedContext(profile, incognito), tab: tab)
+  }
+
+  private func syncPageWindow(_ id: UUID, _ context: ECBrowserContext, tab: UUID) {
     guard let contents = self.contents(tab) else {
       windows[id]?.tabs = []
       return
     }
-    if windows[id] == nil, let window = ECWindow(browserContext: loadedContext(profile, false)) {
+    if windows[id] == nil, let window = ECWindow(browserContext: context) {
       window.delegate = windowDelegate
       windows[id] = window
     }
@@ -412,6 +422,7 @@ extension WebEngineClient: DependencyKey {
     switchEngine: { await Engine.shared.reopen($0, in: $1) },
     warmWebKit: { await Engine.shared.warmWebKit(profile: $0, incognito: $1, for: $2) },
     littleWindow: { await Engine.shared.syncLittleWindow($0, profile: $1, tab: $2) },
+    peekWindow: { await Engine.shared.syncPeekWindow($0, profile: $1, incognito: $2) },
     goBack: { await Engine.shared.goBack($0) },
     goForward: { await Engine.shared.goForward($0) },
     goToEntry: { tab, entry in await Engine.shared.goToEntry(tab, entry) },

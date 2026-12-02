@@ -378,6 +378,7 @@ struct WindowFeature {
               await engine.close(previous)
             }
             await engine.create(tab.id, space.profileID, space.isIncognito, tab.pages, tab.shownPage, url)
+            await engine.peekWindow(tab.id, space.profileID, space.isIncognito)
             await engine.load(tab.id, url)
           }
         )

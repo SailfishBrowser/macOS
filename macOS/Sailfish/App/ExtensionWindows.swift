@@ -71,6 +71,12 @@ extension Shell: @preconcurrency ECWindowDelegate {
     for little in store.littleSailfishes {
       spaces.insert(little.id)
     }
+    // A Peek's window (Engine.syncPeekWindow) closes with the Peek.
+    for window in store.windows {
+      if let peek = window.peek {
+        spaces.insert(peek.tab.id)
+      }
+    }
     Engine.shared.closeWindows(except: spaces)
   }
 
