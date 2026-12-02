@@ -30,6 +30,7 @@
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h"
+#include "chrome/browser/ui/login/login_handler.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -620,6 +621,67 @@ class JavaScriptDialogDelegate
 
  private:
   const raw_ptr<content::WebContents> contents_;
+};
+
+// An HTTP Basic or Digest challenge, asked of the web contents' delegate in
+// place of Chrome's Views dialog (patches/0031). The answer is posted, because
+// answering ends the handler, which Chrome may still be building.
+class LoginPrompt : public LoginHandler {
+ public:
+  LoginPrompt(const net::AuthChallengeInfo& auth_info,
+              content::WebContents* web_contents,
+              content::LoginDelegate::LoginAuthRequiredCallback callback)
+      : LoginHandler(auth_info, web_contents, std::move(callback)) {}
+  ~LoginPrompt() override { CloseDialog(); }
+
+ private:
+  // Without the method the request is cancelled and the page shows the
+  // server's response.
+  bool BuildViewImpl(const std::u16string& authority,
+                     const std::u16string& explanation,
+                     LoginModelData* login_model_data) override {
+    ECWebContents* owner = [ECWebContents fromContents:web_contents()];
+    if (![owner.delegate respondsToSelector:@selector
+                         (webContents:requestsCredentialForHost:
+                               completionHandler:)]) {
+      return false;
+    }
+    owner_ = owner;
+    base::WeakPtr<LoginHandler> weak = GetWeakPtr();
+    [owner_.delegate webContents:owner_
+        requestsCredentialForHost:base::SysUTF8ToNSString(
+                                      auth_info().challenger.host())
+                completionHandler:^(NSString* user, NSString* password) {
+                  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                      FROM_HERE,
+                      base::BindOnce(&LoginPrompt::Answer, weak,
+                                     user ? std::optional<std::u16string>(
+                                                base::SysNSStringToUTF16(user))
+                                          : std::nullopt,
+                                     base::SysNSStringToUTF16(password)));
+                }];
+    return true;
+  }
+
+  void CloseDialog() override {
+    if ([owner_.delegate respondsToSelector:@selector
+                         (webContentsDidDismissCredentialRequest:)]) {
+      [owner_.delegate webContentsDidDismissCredentialRequest:owner_];
+    }
+    owner_ = nil;
+  }
+
+  static void Answer(base::WeakPtr<LoginHandler> handler,
+                     std::optional<std::u16string> user,
+                     const std::u16string& password) {
+    if (!handler) {
+      return;
+    }
+    user ? handler->SetAuth(*user, password)
+         : handler->CancelAuth(/*notify_others=*/true);
+  }
+
+  __weak ECWebContents* owner_;
 };
 
 // Chrome's app-modal dialogs, which pages outside tabs (an extension's) use
@@ -2184,6 +2246,17 @@ void OfferToSaveCard(
 }
 
 @end
+
+void SetUpLoginPrompts() {
+  LoginHandler::SetFactory(base::BindRepeating(
+      [](const net::AuthChallengeInfo& auth_info,
+         content::WebContents* web_contents,
+         content::LoginDelegate::LoginAuthRequiredCallback callback)
+          -> std::unique_ptr<LoginHandler> {
+        return std::make_unique<LoginPrompt>(auth_info, web_contents,
+                                             std::move(callback));
+      }));
+}
 
 void SetUpJavaScriptDialogs() {
   tabs::TabFeatures::SetJavaScriptDialogDelegateFactory(base::BindRepeating(

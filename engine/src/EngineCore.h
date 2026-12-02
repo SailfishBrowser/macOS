@@ -468,6 +468,19 @@ EC_EXPORT
 // The engine withdrew the dialog runJavaScriptDialog: asked for; the shell
 // takes it down. Its completion handler is ignored from now on.
 - (void)webContentsDidDismissJavaScriptDialog:(ECWebContents*)contents;
+// An HTTP Basic or Digest challenge from `host`, a server or a proxy. The
+// completion handler takes a name and password, or a nil user to cancel,
+// which shows the server's response. Without this method every challenge is
+// cancelled.
+- (void)webContents:(ECWebContents*)contents
+    requestsCredentialForHost:(NSString*)host
+            completionHandler:(void (^)(NSString* _Nullable user,
+                                        NSString* _Nullable password))
+                                  completionHandler;
+// The engine withdrew the request requestsCredentialForHost: made (the page
+// went away, or another tab answered the same challenge); the shell takes its
+// prompt down. Its completion handler is ignored from now on.
+- (void)webContentsDidDismissCredentialRequest:(ECWebContents*)contents;
 // The page's load progress changed, 0 to 1; 1 once the load finished.
 - (void)webContents:(ECWebContents*)contents
     didChangeLoadProgress:(double)progress;

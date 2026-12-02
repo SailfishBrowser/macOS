@@ -115,6 +115,7 @@ Upstream changes (`patches/`):
     (the shell's new windows), and prepare a page a script opens before it
     navigates.
 30. Let a browser window stay out of extension APIs (the hidden window).
+31. Let the embedder ask for HTTP credentials (a `LoginHandler` factory).
 
 Patches 3 (tab helpers, removed from Chrome in 158), 6 (upstream in 159), 14
 and 17 (Chrome's own code works through the window's `Browser`) are gone.
@@ -164,6 +165,12 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   task, so the shell may answer at once. The dialogs of pages outside tabs
   are Chrome's app-modal dialogs, whose view factory the bridge replaces: a
   wrapped web contents asks the shell, any other gets Chrome's own dialog.
+- HTTP sign-in: a Basic or Digest challenge from a server or proxy asks the
+  shell for a name and password (patches/0031,
+  `webContents:requestsCredentialForHost:completionHandler:`); a nil name
+  cancels and the page shows the server's response. Chrome withdraws the
+  request when the page goes away or another tab answers the same
+  challenge, through `webContentsDidDismissCredentialRequest:`.
 - File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
   sheet on the page's window.
 - Lifecycle: `close` detaches the bridge's observers and deletes the tab

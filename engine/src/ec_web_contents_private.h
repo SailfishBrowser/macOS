@@ -106,6 +106,10 @@ void RegisterWindowFunctions();
 // delegate. Call it once browser startup has finished.
 void SetUpJavaScriptDialogs();
 
+// Has a page's HTTP authentication challenges ask its delegate. Call it once
+// browser startup has finished.
+void SetUpLoginPrompts();
+
 NS_ASSUME_NONNULL_END
 
 #endif  // ENGINE_CORE_EC_WEB_CONTENTS_PRIVATE_H_

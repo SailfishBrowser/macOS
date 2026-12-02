@@ -106,6 +106,7 @@ NSMenu* g_dock_menu;
               usingBlock:^(NSNotification*) {
                 SetUpExtensions();
                 SetUpJavaScriptDialogs();
+                SetUpLoginPrompts();
                 ObserveChromeOpenedWindows();
                 // Quitting closes no page's browser through Chrome, which
                 // would run their unload handlers; the pages stay until the
