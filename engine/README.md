@@ -562,7 +562,9 @@ fingerprinting protection left to turn on.
 - Quitting closes no page through Chrome: as Chrome starts closing its
   browsers, the engine destroys its own, keeping their pages alive without
   a tab until the shell closes them on `NSApplicationWillTerminateNotification`
-  (after saving their `sessionState`), so no unload handler runs.
+  (after saving their `sessionState`), so no unload handler runs. ⌘Q quits at once:
+  Chrome's hold-to-quit panel is off (`browser.confirm_to_quit`), and the
+  shell asks before quitting itself.
 
 ## Host app requirements
 
