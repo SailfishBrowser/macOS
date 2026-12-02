@@ -447,10 +447,13 @@ void RegisterWindowFunctions() {
   __weak ECWindow* weakSelf = self;
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(^{
-        ECWindow* window = weakSelf;
-        window->_syncPosted = NO;
-        [window applyTabs];
+        [weakSelf applyPostedSync];
       }));
+}
+
+- (void)applyPostedSync {
+  _syncPosted = NO;
+  [self applyTabs];
 }
 
 // A tab from another window moves here with its tab features, as a tab
@@ -517,10 +520,13 @@ void RegisterWindowFunctions() {
   __weak ECWindow* weakSelf = self;
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(^{
-        ECWindow* window = weakSelf;
-        window->_activationPosted = NO;
-        [window applyActiveTab];
+        [weakSelf applyPostedActivation];
       }));
+}
+
+- (void)applyPostedActivation {
+  _activationPosted = NO;
+  [self applyActiveTab];
 }
 
 // A change Chrome made: a page it placed here (window.open(), a link Chrome
