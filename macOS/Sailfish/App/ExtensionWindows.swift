@@ -87,12 +87,18 @@ extension Shell: @preconcurrency ECWindowDelegate {
     return contents
   }
 
-  // A page Chrome put in a window (a script's window.open()) becomes a tab of the window's space. A window Chrome opened
-  // belongs to no space, so its page joins the frontmost window's selected space when that has the page's profile,
-  // else the first space that has it.
+  // A page Chrome put in a window (a script's window.open()) becomes a tab of the window's space, or from a Little
+  // Sailfish opens in a Little Sailfish of its own. A window Chrome opened belongs to no space, so its page joins the
+  // frontmost window's selected space when that has the page's profile, else the first space that has it.
   func window(_ window: ECWindow, didAddTab contents: ECWebContents, at index: Int, active: Bool) {
     guard let owner = Engine.shared.owner(of: contents.browserContext) else { return contents.close() }
     let spaceID = Engine.shared.windows.first(where: { $0.value === window })?.key
+    if let spaceID, store.littleSailfishes[id: spaceID] != nil {
+      let tab = UUID()
+      Engine.shared.adoptContents(contents, tab, owner.profile, owner.incognito)
+      store.send(.adoptInLittleSailfish(tab, contents.url ?? URL(string: "about:blank")!, profile: owner.profile))
+      return
+    }
     let front = store.toastWindowID.flatMap { store.windows[id: $0] }
     let target = ([front].compactMap { $0 } + store.windows).lazy.compactMap { window -> (UUID, UUID)? in
       if let spaceID {
