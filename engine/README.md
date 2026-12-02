@@ -116,6 +116,12 @@ Upstream changes (`patches/`):
     navigates.
 30. Let a browser window stay out of extension APIs (the hidden window).
 31. Let the embedder ask for HTTP credentials (a `LoginHandler` factory).
+32. Show no Views dialog or bubble in a window without a dialog host:
+    Payment Request, device choosers and Bluetooth pairing, the safety tip
+    and suspicious-site bubbles, File System Access prompts, the password
+    account chooser and leak warning, the client certificate selector,
+    FedCM, digital credentials and web app install dialogs each end their
+    request as they do when they cannot show.
 
 Patches 3 (tab helpers, removed from Chrome in 158), 6 (upstream in 159), 14
 and 17 (Chrome's own code works through the window's `Browser`) are gone.
@@ -171,6 +177,15 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   cancels and the page shows the server's response. Chrome withdraws the
   request when the page goes away or another tab answers the same
   challenge, through `webContentsDidDismissCredentialRequest:`.
+- Chrome's other dialogs and bubbles: the browser window gives its tabs no
+  host for Chrome's web-modal dialogs, so each page-reachable feature that
+  would show one ends its request as it does when it cannot show
+  (patches/0032): `PaymentRequest.show()` rejects, a WebUSB, WebHID, Web
+  Serial or Web Bluetooth device request finds no device, a File System
+  Access permission is not granted, a saved-password `credentials.get()`
+  resolves with none, a client certificate request continues without one,
+  and FedCM, digital credential and web app install requests fail. The
+  lookalike-site safety tip and the password leak warning are not shown.
 - File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
   sheet on the page's window.
 - Lifecycle: `close` detaches the bridge's observers and deletes the tab
