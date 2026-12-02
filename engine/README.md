@@ -106,7 +106,8 @@ Upstream changes (`patches/`):
 24. Let the browser window handle a tab's context menu (the shell's menu).
 25. Tell the browser window about a hovered link.
 26. Let the embedder present a tab's JavaScript dialogs (a
-    `TabModalDialogManagerDelegate` factory in `TabFeatures`).
+    `TabModalDialogManagerDelegate` factory in `TabFeatures`), and ask a
+    tab's leave-page questions per tab.
 27. Let the embedder turn off the session and tab restore services.
 28. Let the browser window answer repost and hung-page prompts, whose
     Chrome dialogs are web-modal.
@@ -153,14 +154,15 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   (`set_view_factory_for_testing`, its only seam) for one that asks the
   shell. Allow and deny persist as content settings, as Chrome's bubble does.
 - JavaScript dialogs: a tab's `TabModalDialogManager` asks the bridge's
-  delegate (patches/0026), which asks the shell for every alert, confirm and
-  prompt, a background tab's too. Chrome withdraws a confirm or prompt when
-  its page navigates or is hidden, and the shell hears of it through
+  delegate (patches/0026), which asks the shell for every alert, confirm,
+  prompt and leave-page question, a background tab's too. Each tab asks its
+  own leave-page questions, so one left unanswered holds back no other tab.
+  Chrome withdraws a dialog when its page navigates, and a confirm or prompt
+  when its page is hidden, and the shell hears of it through
   `webContentsDidDismissJavaScriptDialog:`. Answers reach Chrome on a later
-  task, so the shell may answer at once. Leave-page confirmations, and the
-  dialogs of pages outside tabs, are Chrome's app-modal dialogs, whose view
-  factory the bridge replaces: a wrapped web contents asks the shell, any
-  other gets Chrome's own dialog.
+  task, so the shell may answer at once. The dialogs of pages outside tabs
+  are Chrome's app-modal dialogs, whose view factory the bridge replaces: a
+  wrapped web contents asks the shell, any other gets Chrome's own dialog.
 - File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
   sheet on the page's window.
 - Lifecycle: `close` detaches the bridge's observers and deletes the tab

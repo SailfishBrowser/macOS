@@ -456,10 +456,10 @@ EC_EXPORT
               forOrigin:(NSURL*)origin
       completionHandler:(void (^)(BOOL allow))completionHandler;
 // `text` is the prompt's answer. Without this method alerts return at once,
-// confirms and prompts return false and pages are left without asking.
-// Chrome withdraws a confirm or prompt when its page navigates or is hidden
-// (a tab or space switch), and reports it to
-// webContentsDidDismissJavaScriptDialog:.
+// confirms and prompts return false and pages are left without asking. Each
+// tab asks its own leave-page questions. Chrome withdraws a dialog when its
+// page navigates, and a confirm or prompt when its page is hidden (a tab or
+// space switch), and reports it to webContentsDidDismissJavaScriptDialog:.
 - (void)webContents:(ECWebContents*)contents
     runJavaScriptDialog:(ECJavaScriptDialogType)type
                 message:(NSString*)message

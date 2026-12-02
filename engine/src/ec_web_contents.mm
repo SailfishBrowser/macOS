@@ -493,10 +493,10 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
   base::WeakPtrFactory<WebContentsDelegateBridge> weak_factory_{this};
 };
 
-// A tab's alert, confirm or prompt, asked of the web contents' delegate in
-// place of Chrome's Views dialog. It deletes itself once answered or
-// withdrawn. The answer is posted, because the manager takes one only after
-// this dialog is returned to it.
+// A tab's alert, confirm, prompt or leave-page question, asked of the web
+// contents' delegate in place of Chrome's Views dialog. It deletes itself
+// once answered or withdrawn. The answer is posted, because the manager
+// takes one only after this dialog is returned to it.
 class TabModalDialog : public javascript_dialogs::TabModalDialogView {
  public:
   static base::WeakPtr<TabModalDialogView> Run(
@@ -509,13 +509,15 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
     base::WeakPtr<TabModalDialogView> weak = dialog->weak_factory_.GetWeakPtr();
     base::WeakPtr<TabModalDialog> weak_dialog =
         dialog->weak_factory_.GetWeakPtr();
-    // Without the method, alerts go ahead, and confirms and prompts are
-    // declined.
+    // Without the method, alerts and leave-page questions go ahead, and
+    // confirms and prompts are declined.
     if (![owner.delegate
             respondsToSelector:@selector
             (webContents:runJavaScriptDialog:message:defaultText:
                 completionHandler:)]) {
-      PostAnswer(weak_dialog, type == ECJavaScriptDialogTypeAlert,
+      PostAnswer(weak_dialog,
+                 type == ECJavaScriptDialogTypeAlert ||
+                     type == ECJavaScriptDialogTypeBeforeUnload,
                  std::u16string());
       return weak;
     }
@@ -571,8 +573,8 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
 
 // TabModalDialogManager's delegate for EngineCore's tabs (patches/0026).
 // Every dialog goes to the shell, as before the tabs were in browsers: a
-// background tab's dialog is not held back, since the shell decides what to
-// show.
+// background tab's dialog is not held back, and each tab asks its own
+// leave-page questions, since the shell decides what to show.
 class JavaScriptDialogDelegate
     : public javascript_dialogs::TabModalDialogManagerDelegate {
  public:
@@ -594,6 +596,19 @@ class JavaScriptDialogDelegate
                                std::move(dialog_callback));
   }
 
+  bool RunsBeforeUnloadDialogs() override { return true; }
+
+  base::WeakPtr<javascript_dialogs::TabModalDialogView>
+  CreateBeforeUnloadDialog(content::WebContents* web_contents,
+                           bool is_reload,
+                           content::JavaScriptDialogManager::DialogClosedCallback
+                               dialog_callback) override {
+    return TabModalDialog::Run([ECWebContents fromContents:contents_],
+                               ECJavaScriptDialogTypeBeforeUnload,
+                               std::u16string(), std::u16string(),
+                               std::move(dialog_callback));
+  }
+
   void WillRunDialog() override {}
   void DidCloseDialog() override {}
   void SetTabNeedsAttention(bool attention) override {}
@@ -605,10 +620,9 @@ class JavaScriptDialogDelegate
   const raw_ptr<content::WebContents> contents_;
 };
 
-// Chrome's app-modal dialogs, which leave-page confirmations always use and
-// which pages outside tabs (an extension's) use for every dialog. A web
-// contents the bridge wrapped asks its delegate; any other gets Chrome's own
-// dialog, as before.
+// Chrome's app-modal dialogs, which pages outside tabs (an extension's) use
+// for every dialog. A web contents the bridge wrapped asks its delegate; any
+// other gets Chrome's own dialog, as before.
 class AppModalDialog : public javascript_dialogs::AppModalDialogView {
  public:
   explicit AppModalDialog(
