@@ -6,9 +6,18 @@
 #include <string>
 #include <vector>
 
+#include "base/callback_list.h"
+#include "base/functional/bind.h"
+#include "base/no_destructor.h"
+#include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #import "chrome/browser/app_controller_mac.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/sessions/tab_restore_service_factory.h"
 #import "engine_core/ec_browser_context_private.h"
+#import "engine_core/ec_web_contents_private.h"
+#import "engine_core/ec_window_features.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 
 extern "C" int ChromeMain(int argc, const char** argv);
@@ -96,11 +105,52 @@ NSMenu* g_dock_menu;
                    queue:nil
               usingBlock:^(NSNotification*) {
                 SetUpExtensions();
+                SetUpJavaScriptDialogs();
+                ObserveChromeOpenedWindows();
+                // Quitting closes no page's browser through Chrome, which
+                // would run their unload handlers; the pages stay until the
+                // shell has saved them (NSApplicationWillTerminate).
+                static base::NoDestructor<base::CallbackListSubscription>
+                    quitting(chrome::AddClosingAllBrowsersCallback(
+                        base::BindRepeating([](bool closing) {
+                          if (closing) {
+                            [ECBrowserContext releaseBrowsersForQuit];
+                          }
+                        })));
               }];
+  // EngineCore's windows are Chrome browsers with EngineCore's own window,
+  // which the shell saves and restores itself.
+  SetUpBrowserWindows();
+  SessionServiceFactory::DisableForEmbedder();
+  TabRestoreServiceFactory::DisableForEmbedder();
+  // Chrome honors only the last of each feature switch, so the shell's
+  // features join the engine's.
+  std::vector<std::string> disabled_features = {
+      // Chrome's toasts, which have no window to show in (patches/0023).
+      "LinkCopiedToast", "ImageCopiedToast", "VideoFrameCopiedToast",
+      "LinkToHighlightCopiedToast", "ReadingListToast", "TranslateToast",
+      "NonMilestoneUpdateToast",
+      // The shell's mini player enters Picture in Picture on leaving a tab.
+      "BrowserInitiatedAutomaticPictureInPicture",
+      "AutoPictureInPictureOnWindowOccluded"};
+  // Document Picture-in-Picture opens a Chrome window of its own.
+  std::vector<std::string> disabled_blink_features = {
+      "DocumentPictureInPictureAPI"};
   std::vector<std::string> strings;
   for (NSString* arg in args) {
-    strings.push_back(arg.UTF8String);
+    std::string string = arg.UTF8String;
+    if (string.starts_with("--disable-features=")) {
+      disabled_features.push_back(string.substr(19));
+    } else if (string.starts_with("--disable-blink-features=")) {
+      disabled_blink_features.push_back(string.substr(25));
+    } else {
+      strings.push_back(string);
+    }
   }
+  strings.push_back("--disable-features=" +
+                    base::JoinString(disabled_features, ","));
+  strings.push_back("--disable-blink-features=" +
+                    base::JoinString(disabled_blink_features, ","));
   strings.push_back("--no-startup-window");
   strings.push_back("--no-first-run");
   strings.push_back("--no-default-browser-check");

@@ -68,11 +68,7 @@ final class Host: NSObject, ECWebContentsDelegate, ECDownloadDelegate, NSWindowD
       { c.find("engine", forward: true) },
       { c.stopFinding(); self.js(c, "getSelection().selectAllChildren(a)") },
       { self.rightClick(tab.window, x: 50, y: 125) },
-      {
-        print("pasteboard \(NSPasteboard.general.string(forType: .string) ?? "")")
-        // The right click activated the page, which a file chooser needs.
-        self.js(c, "f.click()")
-      },
+      { print("pasteboard \(NSPasteboard.general.string(forType: .string) ?? "")") },
       {
         self.js(c, "const d = document.createElement('a'); d.href = URL.createObjectURL(new Blob(['engine'])); d.download = 'engine-download.txt'; d.click()")
         // Incognito downloads save without asking too.
@@ -230,14 +226,6 @@ final class Host: NSObject, ECWebContentsDelegate, ECDownloadDelegate, NSWindowD
     completionHandler(type != .beforeUnload, "answer")
   }
 
-  func webContents(
-    _ contents: ECWebContents, runFileChooserWithAcceptTypes acceptTypes: [String], allowsMultiple: Bool,
-    directory: Bool, completionHandler: @escaping ([URL]?) -> Void
-  ) {
-    print("file chooser \(acceptTypes) multiple=\(allowsMultiple) directory=\(directory)")
-    completionHandler([upload])
-  }
-
   func webContents(_ contents: ECWebContents, didFindMatches matches: Int, activeMatch: Int) {
     print("find \(activeMatch)/\(matches)")
   }
@@ -285,7 +273,7 @@ final class ExtensionsHost: NSObject, ECWebContentsDelegate, ECWindowDelegate, E
     ECBrowserContext.load(withPath: profilePath) { context in
       self.context = context!
       context!.extensionsDelegate = self
-      self.window = ECWindow(browserContext: context!)
+      self.window = ECWindow(browserContext: context!)!
       self.window.delegate = self
       self.nsWindow.isReleasedWhenClosed = false
       self.nsWindow.makeKeyAndOrderFront(nil)
@@ -364,9 +352,16 @@ final class ExtensionsHost: NSObject, ECWebContentsDelegate, ECWindowDelegate, E
     }
   }
 
-  func webContentsDidRequestClose(_ contents: ECWebContents) {
-    print("close requested \(contents.url?.absoluteString ?? "")")
+  func webContentsDidClose(_ contents: ECWebContents) {
+    print("closed \(contents.url?.absoluteString ?? "")")
     window(window, closeTab: contents)
+  }
+
+  func window(_ window: ECWindow, didAddTab contents: ECWebContents, at index: Int, active: Bool) {
+    print("added tab at \(index) active=\(active)")
+    contents.delegate = self
+    window.tabs = window.tabs + [contents]
+    if active { self.window(window, activateTab: contents) }
   }
 
 

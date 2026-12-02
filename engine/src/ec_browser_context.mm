@@ -9,15 +9,22 @@
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
-#include "chrome/browser/profiles/profile_destroyer.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/tabs/public/tab_interface.h"
 #include "chrome/common/pref_names.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_item.h"
 #include "components/prefs/pref_service.h"
@@ -31,6 +38,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#import "engine_core/ec_browser_window.h"
 #import "engine_core/ec_web_contents_private.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "net/base/apple/url_conversions.h"
@@ -72,12 +80,17 @@ class DownloadObserver : public download::AllDownloadItemNotifier::Observer {
   explicit DownloadObserver(ECBrowserContext* owner)
       : owner_(owner), notifier_(owner.profile->GetDownloadManager(), this) {}
 
-  // Closes a new tab that only downloaded, as DownloadUIController does.
+  // Closes a new tab that only downloaded when it is its window's only tab
+  // (a Little Sailfish window, a popup), which Chrome's DownloadUIController
+  // leaves open; it closes such a tab beside others itself.
   void OnDownloadCreated(content::DownloadManager* manager,
                          download::DownloadItem* item) override {
     content::WebContents* contents =
         content::DownloadItemUtils::GetWebContents(item);
-    if (contents && [ECWebContents fromContents:contents] &&
+    tabs::TabInterface* tab =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (tab && [ECWebContents fromContents:contents] &&
+        tab->GetBrowserWindowInterface()->GetTabStripModel()->count() == 1 &&
         contents->GetController().IsInitialNavigation() &&
         !item->IsSavePackageDownload()) {
       contents->Close();
@@ -185,8 +198,20 @@ class SiteSearchActivator : public TemplateURLServiceObserver {
 
 }  // namespace
 
+// The open contexts, for the windows Chrome opens in their profiles.
+NSHashTable<ECBrowserContext*>* Contexts() {
+  static NSHashTable<ECBrowserContext*>* contexts =
+      [NSHashTable weakObjectsHashTable];
+  return contexts;
+}
+
 @implementation ECBrowserContext {
   std::unique_ptr<ScopedProfileKeepAlive> _keepAlive;
+  ECWindow* _hiddenWindow;
+  // Every window of the context, and the windows Chrome opened, which the
+  // context keeps until they close.
+  NSHashTable<ECWindow*>* _windows;
+  NSMutableSet<ECWindow*>* _chromeOpenedWindows;
   std::unique_ptr<DownloadObserver> _downloadObserver;
   ECBrowserContext* _offTheRecordContext;
   base::CallbackListSubscription _searchEnginesLoaded;
@@ -200,6 +225,8 @@ class SiteSearchActivator : public TemplateURLServiceObserver {
 @synthesize downloadDelegate = _downloadDelegate;
 @synthesize extensionsDelegate = _extensionsDelegate;
 @synthesize cookieDelegate = _cookieDelegate;
+@synthesize windowDelegate = _windowDelegate;
+@synthesize hiddenWindow = _hiddenWindow;
 @synthesize observedCookieDomains = _observedCookieDomains;
 
 + (void)loadWithPath:(NSString*)path
@@ -220,12 +247,28 @@ class SiteSearchActivator : public TemplateURLServiceObserver {
           ProfileMetrics::DELETE_PROFILE_SETTINGS);
 }
 
++ (ECBrowserContext*)contextForProfile:(Profile*)profile {
+  for (ECBrowserContext* context in Contexts()) {
+    if (context.profile == profile) {
+      return context;
+    }
+  }
+  if (!profile->IsOffTheRecord()) {
+    return nil;
+  }
+  return [ECBrowserContext contextForProfile:profile->GetOriginalProfile()]
+      .offTheRecordContext;
+}
+
 - (instancetype)initWithProfile:(Profile*)profile {
   if ((self = [super init])) {
     _profile = profile;
     _observedCookieDomains = @[];
     _webContents = [NSHashTable weakObjectsHashTable];
     _autocompletes = [NSHashTable weakObjectsHashTable];
+    _windows = [NSHashTable weakObjectsHashTable];
+    _chromeOpenedWindows = [NSMutableSet set];
+    [Contexts() addObject:self];
     // Chrome destroys its profiles when it quits.
     [NSNotificationCenter.defaultCenter
         addObserver:self
@@ -249,14 +292,66 @@ class SiteSearchActivator : public TemplateURLServiceObserver {
       }
     }
     _downloadObserver = std::make_unique<DownloadObserver>(self);
+    // getDisplayMedia() would show Chrome's screen picker, so screen capture
+    // is refused, as before the pages were in browsers.
+    profile->GetPrefs()->SetBoolean(prefs::kScreenCaptureAllowed, false);
+    // Chrome would put a page that asks for it in picture in picture when
+    // its tab is hidden, with Chrome's own prompt in that window, so Chrome's
+    // automatic picture in picture is blocked; the shell's mini player puts
+    // a video in picture in picture itself when its tab is left.
+    HostContentSettingsMapFactory::GetForProfile(profile)
+        ->SetDefaultContentSetting(ContentSettingsType::AUTO_PICTURE_IN_PICTURE,
+                                   CONTENT_SETTING_BLOCK);
     // Creating the download manager made Chrome's download bubble set an
     // incognito profile to ask where to save each download.
     if (profile->IsOffTheRecord()) {
       profile->GetPrefs()->SetBoolean(prefs::kPromptForDownload, false);
     }
     ObserveExtensions(self);
+    // The pages in no shell window are tabs of a browser that is never shown.
+    // Its browser also keeps an incognito profile until the context closes.
+    _hiddenWindow = [[ECWindow alloc] initHiddenWithBrowserContext:self];
   }
   return self;
+}
+
+- (void)addWindow:(ECWindow*)window {
+  [_windows addObject:window];
+  if (window.chromeOpened) {
+    [_chromeOpenedWindows addObject:window];
+  }
+}
+
+- (void)removeWindow:(ECWindow*)window {
+  [_windows removeObject:window];
+  [_chromeOpenedWindows removeObject:window];
+}
+
+- (void)adoptChromeOpenedBrowser:(BrowserWindowInterface*)browser {
+  ECWindow* window = [[ECWindow alloc] initWithBrowser:browser context:self];
+  [_windowDelegate browserContext:self
+                    didOpenWindow:window
+                            popup:browser->GetType() !=
+                                  BrowserWindowInterface::TYPE_NORMAL];
+}
+
+- (void)openWindowForTab:(ECWebContents*)tab {
+  BrowserWindowInterface* hidden = _hiddenWindow.browser;
+  content::WebContents* contents = tab.contents;
+  if (!hidden || !contents ||
+      hidden->GetTabStripModel()->GetIndexOfWebContents(contents) ==
+          TabStripModel::kNoTab) {
+    return;
+  }
+  BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                   *_profile, /*from_user_gesture=*/false);
+  params.omit_from_session_restore = true;
+  params.should_trigger_session_restore = false;
+  BrowserWindowInterface* browser = CreateBrowserWindow(std::move(params));
+  TabStripModel* from = hidden->GetTabStripModel();
+  browser->GetTabStripModel()->InsertDetachedTabAt(
+      0, from->DetachTabAtForInsertion(from->GetIndexOfWebContents(contents)),
+      AddTabTypes::ADD_ACTIVE);
 }
 
 - (NSURL*)downloadDirectory {
@@ -307,16 +402,45 @@ class SiteSearchActivator : public TemplateURLServiceObserver {
   return _offTheRecordContext;
 }
 
+// Closes the pages, then every browser of the profile: the windows', Chrome's
+// own (DevTools) and last the hidden one. Deleting an incognito profile's last
+// browser destroys the profile (BrowserManagerService).
 - (void)closeAll {
   [_webContents.allObjects makeObjectsPerformSelector:@selector(close)];
   [_autocompletes.allObjects makeObjectsPerformSelector:@selector(close)];
+  for (ECWindow* window in _windows.allObjects) {
+    if (window != _hiddenWindow) {
+      [window close];
+    }
+  }
+  if (!_profile) {
+    return;
+  }
+  ProfileBrowserCollection::GetForProfile(_profile)->ForEach(
+      [](BrowserWindowInterface* browser) {
+        if (!EngineBrowserWindow::From(browser)) {
+          browser->GetWindow()->Close();
+        }
+        return true;
+      });
+  [_hiddenWindow close];
+  _hiddenWindow = nil;
+}
+
++ (void)releaseBrowsersForQuit {
+  for (ECBrowserContext* context in Contexts().allObjects) {
+    for (ECWindow* window in context->_windows.allObjects) {
+      if (window != context->_hiddenWindow) {
+        [window close];
+      }
+    }
+    [context->_hiddenWindow closeKeepingPages:YES];
+    context->_hiddenWindow = nil;
+  }
 }
 
 - (void)close {
   [self closeAll];
-  if (_profile->IsOffTheRecord()) {
-    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(_profile);
-  }
   _downloadObserver.reset();
   _siteSearchActivator.reset();
   _cookieObserver.reset();

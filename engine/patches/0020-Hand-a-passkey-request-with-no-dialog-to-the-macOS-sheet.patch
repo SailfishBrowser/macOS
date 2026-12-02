@@ -14,20 +14,21 @@ dismissed the sheet, such a step cancels the request as before.
 diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
 --- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
 +++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
-@@ -32,11 +32,7 @@ AuthenticatorRequestDialogViewController::Create(
+@@ -33,12 +33,7 @@ AuthenticatorRequestDialogViewController::Create(
    // destroyed. The request may be able to still run to completion if it does
    // not require any user input, otherwise it will be blocked and time out. We
    // should audit this.
 -  auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(
 -      constrained_window::GetTopLevelWebContents(web_contents));
--  // EngineCore's tabs have a manager but no delegate to host a web-modal
--  // dialog in, so there is nowhere to show the dialog either.
--  if (!manager || !manager->delegate()) {
+-  // EngineCore's windows give their tabs' dialogs no web-modal host, so
+-  // there is nowhere to show the dialog either.
+-  if (!manager || !manager->delegate() ||
+-      !manager->delegate()->GetWebContentsModalDialogHost(web_contents)) {
 +  if (!CanShow(web_contents)) {
      return nullptr;
    }
  
-@@ -44,6 +40,16 @@ AuthenticatorRequestDialogViewController::Create(
+@@ -46,6 +41,17 @@ AuthenticatorRequestDialogViewController::Create(
        web_contents, model);
  }
  
@@ -36,9 +37,10 @@ diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_
 +    content::WebContents* web_contents) {
 +  auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(
 +      constrained_window::GetTopLevelWebContents(web_contents));
-+  // EngineCore's tabs have a manager but no delegate to host a web-modal
-+  // dialog in, so there is nowhere to show the dialog either.
-+  return manager && manager->delegate();
++  // EngineCore's windows give their tabs' dialogs no web-modal host, so
++  // there is nowhere to show the dialog either.
++  return manager && manager->delegate() &&
++         manager->delegate()->GetWebContentsModalDialogHost(web_contents);
 +}
 +
  AuthenticatorRequestDialogViewControllerViews::
@@ -67,8 +69,8 @@ diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc 
 +#include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
  #include "chrome/browser/ui/webauthn/passkey_upgrade_request_controller.h"
  #include "chrome/browser/ui/webauthn/user_actions.h"
- #include "chrome/browser/webauthn/authenticator_reference.h"
-@@ -1045,6 +1046,7 @@ void AuthenticatorRequestDialogController::
+ #include "chrome/browser/ui/webauthn/webauthn_ui_helpers.h"
+@@ -1052,6 +1053,7 @@ void AuthenticatorRequestDialogController::
    ephemeral_state_.dispatched_platform_authenticator_type_ =
        platform_authenticator_it->type;
    if (platform_authenticator_it->type == AuthenticatorType::kICloudKeychain) {
@@ -76,7 +78,7 @@ diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc 
      webauthn::user_actions::RecordICloudShown(
          transport_availability_.request_type);
    } else if (platform_authenticator_it->type == AuthenticatorType::kTouchID) {
-@@ -1742,6 +1744,29 @@ void AuthenticatorRequestDialogController::SetCurrentStep(Step step) {
+@@ -1752,6 +1754,29 @@ void AuthenticatorRequestDialogController::SetCurrentStep(Step step) {
    cable_connecting_sheet_timer_.Stop();
    cable_connecting_ready_to_advance_ = false;
  
@@ -109,7 +111,7 @@ diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc 
 diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.h b/chrome/browser/webauthn/authenticator_request_dialog_controller.h
 --- a/chrome/browser/webauthn/authenticator_request_dialog_controller.h
 +++ b/chrome/browser/webauthn/authenticator_request_dialog_controller.h
-@@ -502,6 +502,9 @@ class AuthenticatorRequestDialogController
+@@ -501,6 +501,9 @@ class AuthenticatorRequestDialogController
    // profile authenticator.
    bool should_create_in_icloud_keychain_ = false;
  

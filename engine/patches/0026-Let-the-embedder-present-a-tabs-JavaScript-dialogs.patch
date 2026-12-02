@@ -1,0 +1,109 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the embedder present a tab's JavaScript dialogs
+
+A tab's alerts, confirms and prompts go to its TabModalDialogManager,
+whose delegate TabFeatures creates as Chrome's Views dialogs. EngineCore's
+windows have no Views to show them in, and the shell presents them, which
+the bridge did as the tabs' JavaScript dialog manager before they were in a
+browser. TabFeatures now creates the manager's delegate through a factory
+the embedder sets, at both of its sites (Init and the replaced contents of
+a discarded tab), and uses Chrome's delegate when no factory is set.
+---
+diff --git a/chrome/browser/ui/tabs/public/tab_features.h b/chrome/browser/ui/tabs/public/tab_features.h
+--- a/chrome/browser/ui/tabs/public/tab_features.h
++++ b/chrome/browser/ui/tabs/public/tab_features.h
+@@ -30,6 +30,7 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback_forward.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/common/buildflags.h"
+ #include "components/compose/buildflags.h"
+@@ -399,6 +400,10 @@ class ChromeFilterNavigationObserver;
+ class FilterUiController;
+ }  // namespace multistep_filter
+ 
++namespace javascript_dialogs {
++class TabModalDialogManagerDelegate;
++}  // namespace javascript_dialogs
++
+ namespace tabs {
+ 
+ class ChildTabAlertHelper;
+@@ -445,6 +450,14 @@ class TabFeatures {
+   // Called exactly once to initialize features.
+   void Init(TabInterface& tab, Profile* profile);
+ 
++  // Lets an embedder present a tab's JavaScript dialogs. Without a factory a
++  // tab uses Chrome's tab-modal dialogs.
++  using JavaScriptDialogDelegateFactory = base::RepeatingCallback<
++      std::unique_ptr<javascript_dialogs::TabModalDialogManagerDelegate>(
++          content::WebContents* contents)>;
++  static void SetJavaScriptDialogDelegateFactory(
++      JavaScriptDialogDelegateFactory factory);
++
+   static ui::UserDataFactoryWithOwner<TabInterface>&
+   GetUserDataFactoryForTesting();
+ 
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -392,6 +392,22 @@ namespace tabs {
+ 
+ namespace {
+ 
++TabFeatures::JavaScriptDialogDelegateFactory&
++GetJavaScriptDialogDelegateFactory() {
++  static base::NoDestructor<TabFeatures::JavaScriptDialogDelegateFactory>
++      factory;
++  return *factory;
++}
++
++std::unique_ptr<javascript_dialogs::TabModalDialogManagerDelegate>
++CreateJavaScriptDialogDelegate(content::WebContents* contents) {
++  if (GetJavaScriptDialogDelegateFactory()) {
++    return GetJavaScriptDialogDelegateFactory().Run(contents);
++  }
++  return std::make_unique<JavaScriptTabModalDialogManagerDelegateDesktop>(
++      contents);
++}
++
+ using page_content_annotations::AnnotatedPageContentRequest;
+ 
+ std::optional<int64_t> GetPageContentAnnotationsTabId(
+@@ -419,6 +435,12 @@ std::optional<int64_t> GetPageContentAnnotationsTabId(
+ }  // namespace
+ 
+ TabFeatures::TabFeatures() = default;
++
++// static
++void TabFeatures::SetJavaScriptDialogDelegateFactory(
++    JavaScriptDialogDelegateFactory factory) {
++  GetJavaScriptDialogDelegateFactory() = std::move(factory);
++}
+ TabFeatures::~TabFeatures() = default;
+ 
+ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -1424,9 +1446,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+       tab.GetContents());
+ 
+   javascript_dialogs::TabModalDialogManager::CreateForWebContents(
+-      tab.GetContents(),
+-      std::make_unique<JavaScriptTabModalDialogManagerDelegateDesktop>(
+-          tab.GetContents()));
++      tab.GetContents(), CreateJavaScriptDialogDelegate(tab.GetContents()));
+ 
+   web_modal::WebContentsModalDialogManager::CreateForWebContents(
+       tab.GetContents());
+@@ -2127,9 +2147,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+       new_contents);
+ 
+   javascript_dialogs::TabModalDialogManager::CreateForWebContents(
+-      new_contents,
+-      std::make_unique<JavaScriptTabModalDialogManagerDelegateDesktop>(
+-          new_contents));
++      new_contents, CreateJavaScriptDialogDelegate(new_contents));
+ 
+   web_modal::WebContentsModalDialogManager::CreateForWebContents(new_contents);
+ 

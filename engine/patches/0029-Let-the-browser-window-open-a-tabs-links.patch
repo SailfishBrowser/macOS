@@ -1,0 +1,80 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Let the browser window open a tab's links
+
+BrowserWebContentsDelegate::OpenURLFromTab() places a link that asks for a
+new tab or window (a target link, a modified click) itself through
+chrome::Navigate(), which starts the new page's navigation before anything
+outside Chrome sees the page. EngineCore's shell decides where such links
+open from the click's modifier keys (a background tab, a small window, a
+preview at the pointer), and its navigation throttles and main-world
+scripts must be in place before a page's first navigation, which the
+bridge did as the tabs' delegate before they were in a browser. The
+delegate now asks the browser window first for any disposition other than
+the current tab, and tells the window of a page a script opens with an
+opener before that page navigates. Chrome's windows decline and do
+nothing, so their links do not change.
+---
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -615,6 +615,11 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+                                   std::move(navigation_handle_callback));
+   }
+ 
++  if (params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab &&
++      window_->OpenURLFromTab(source, params)) {
++    return nullptr;
++  }
++
+   tabs::TabInterface* const source_tab =
+       source ? tabs::TabInterface::MaybeGetFromContents(source) : nullptr;
+   const bool is_already_split =
+@@ -1163,6 +1168,7 @@ void BrowserWebContentsDelegate::WebContentsCreated(
+   // to track `new_contents` after it is added to its TabModel this override can
+   // be removed.
+   CreateSessionServiceTabHelper(new_contents);
++  window_->WebContentsCreated(source_contents, new_contents);
+ }
+ 
+ void BrowserWebContentsDelegate::RendererUnresponsive(
+diff --git a/chrome/browser/ui/browser_window.h b/chrome/browser/ui/browser_window.h
+--- a/chrome/browser/ui/browser_window.h
++++ b/chrome/browser/ui/browser_window.h
+@@ -52,6 +52,7 @@ class EyeDropperListener;
+ class RenderFrameHost;
+ class WebContents;
+ struct ContextMenuParams;
++struct OpenURLParams;
+ struct DropData;
+ enum class KeyboardEventProcessingResult;
+ }  // namespace content
+@@ -424,6 +425,17 @@ class BrowserWindow : public ui::BaseWindow {
+   virtual bool HandleRepostFormWarning(content::WebContents* contents);
+   virtual bool HandleRendererUnresponsive(content::WebContents* contents);
+ 
++  // Lets the window open a link from `source` that asks for a new tab or
++  // window, in place of chrome::Navigate(). Returns whether it did; Chrome's
++  // windows do not.
++  virtual bool OpenURLFromTab(content::WebContents* source,
++                              const content::OpenURLParams& params);
++
++  // A page in this window created `new_contents` (window.open()), which the
++  // window may prepare before it navigates and before Chrome places it.
++  virtual void WebContentsCreated(content::WebContents* source,
++                                  content::WebContents* new_contents) {}
++
+   // Construct a FindBar implementation for the |browser|.
+   virtual std::unique_ptr<FindBar> CreateFindBar() = 0;
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_window_factory.cc b/chrome/browser/ui/views/frame/browser_window_factory.cc
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -156,3 +156,8 @@ bool BrowserWindow::HandleRepostFormWarning(content::WebContents* contents) {
+ bool BrowserWindow::HandleRendererUnresponsive(content::WebContents* contents) {
+   return false;
+ }
++
++bool BrowserWindow::OpenURLFromTab(content::WebContents* source,
++                                   const content::OpenURLParams& params) {
++  return false;
++}

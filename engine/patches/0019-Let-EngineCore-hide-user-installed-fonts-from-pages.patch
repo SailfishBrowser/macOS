@@ -13,7 +13,7 @@ on.
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3227,6 +3227,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3264,6 +3264,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
          switches::kForceAppMode,
  #endif
          switches::kForceUIDirection,
@@ -32,7 +32,7 @@ diff --git a/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm b/t
  #include "base/location.h"
  #include "base/metrics/histogram_macros.h"
  #include "base/timer/elapsed_timer.h"
-@@ -63,6 +64,10 @@ using base::apple::CFToNSPtrCast;
+@@ -64,6 +65,10 @@ using base::apple::CFToNSPtrCast;
  using base::apple::NSToCFPtrCast;
  using base::apple::ScopedCFTypeRef;
  
@@ -43,7 +43,7 @@ diff --git a/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm b/t
  namespace blink {
  
  namespace {
-@@ -71,6 +76,20 @@ const float kCTNormalWeightValue = 0.0;
+@@ -72,6 +77,20 @@ const float kCTNormalWeightValue = 0.0;
  CTFontSymbolicTraits TraitsMask = kCTFontTraitItalic | kCTFontTraitBold |
                                    kCTFontTraitCondensed | kCTFontTraitExpanded;
  
@@ -64,7 +64,7 @@ diff --git a/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm b/t
  ScopedCFTypeRef<CTFontRef> CreateCopyWithTraitsAndWeightFromFont(
      CTFontRef font,
      CTFontSymbolicTraits traits,
-@@ -414,7 +433,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
+@@ -472,7 +491,7 @@ const FontPlatformData* FontCache::CreateFontPlatformData(
          creation_params.Family(), font_description.Weight(),
          font_description.Style(), font_description.Stretch(), size);
    }
