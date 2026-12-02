@@ -586,7 +586,8 @@ EC_EXPORT
 
 EC_EXPORT
 @interface ECWebContents : NSObject
-- (instancetype)initWithBrowserContext:(ECBrowserContext*)context;
+// Nil once the context is closed or quitting has begun.
+- (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context;
 - (instancetype)init NS_UNAVAILABLE;
 @property(readonly) ECBrowserContext* browserContext;
 

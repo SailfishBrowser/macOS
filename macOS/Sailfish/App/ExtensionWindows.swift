@@ -80,7 +80,7 @@ extension Shell: @preconcurrency ECWindowDelegate {
       let space = owner.spaces.spaces[id: id]
     else { return nil }
     let tab = UUID()
-    let contents = Engine.shared.makeContents(tab, space.profileID, space.isIncognito)
+    guard let contents = Engine.shared.makeContents(tab, space.profileID, space.isIncognito) else { return nil }
     contents.loadURL(url)
     store.send(.windows(.element(id: owner.id, action: .tab(.adopt(tab, url, active: active), in: id))))
     syncExtensionWindows()

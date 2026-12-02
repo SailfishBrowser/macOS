@@ -67,12 +67,13 @@ extension Engine {
     case .chromium:
       // A typed URL keeps Chromium's typed transition; a link or form from a WebKit page carries its body and
       // referrer.
-      let contents = makeContents(tab, page: record.id, context)
-      showWhenDrawn(contents)
-      if request.attribution == .user {
-        contents.loadURL(url)
-      } else {
-        contents.load(request)
+      if let contents = makeContents(tab, page: record.id, context) {
+        showWhenDrawn(contents)
+        if request.attribution == .user {
+          contents.loadURL(url)
+        } else {
+          contents.load(request)
+        }
       }
     case .webkit: makeWebKitPage(tab, page: record.id, profile: profile).load(request)
     }

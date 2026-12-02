@@ -35,7 +35,7 @@ extension Engine {
 
   // A tab of one Chromium page under the tab's id, as an extension opens one. Needs the profile's context loaded.
   @discardableResult
-  func makeContents(_ tab: UUID, _ profile: UUID, _ incognito: Bool) -> ECWebContents {
+  func makeContents(_ tab: UUID, _ profile: UUID, _ incognito: Bool) -> ECWebContents? {
     let context = register(tab, profile, incognito, pages: [PageRecord(id: tab, engine: .chromium)], shown: 0)
     return makeContents(tab, page: tab, context)
   }
@@ -69,10 +69,11 @@ extension Engine {
     }
   }
 
-  // A Chromium page of the tab, given its saved history if it has one.
+  // A Chromium page of the tab, given its saved history if it has one. None once the context is closed or the engine
+  // is quitting.
   @discardableResult
-  func makeContents(_ tab: UUID, page id: UUID, _ context: ECBrowserContext) -> ECWebContents {
-    let contents = ECWebContents(browserContext: context)
+  func makeContents(_ tab: UUID, page id: UUID, _ context: ECBrowserContext) -> ECWebContents? {
+    guard let contents = ECWebContents(browserContext: context) else { return nil }
     prepare(contents, tab, page: id, context)
     if let state = Self.sessions.load(id), contents.restoreSessionState(state) {
       restoredPages.insert(id)

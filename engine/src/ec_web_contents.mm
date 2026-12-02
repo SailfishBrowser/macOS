@@ -1197,6 +1197,9 @@ void OfferToSaveCard(
 // A page in the context's hidden window until the shell puts it in one of
 // its windows.
 - (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+  if (!context.hiddenWindow.browser) {
+    return nil;
+  }
   std::unique_ptr<content::WebContents> contents =
       content::WebContents::Create(
           content::WebContents::CreateParams(context.profile));

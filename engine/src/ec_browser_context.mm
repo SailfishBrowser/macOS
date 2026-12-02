@@ -340,7 +340,9 @@ NSHashTable<ECBrowserContext*>* Contexts() {
   content::WebContents* contents = tab.contents;
   if (!hidden || !contents ||
       hidden->GetTabStripModel()->GetIndexOfWebContents(contents) ==
-          TabStripModel::kNoTab) {
+          TabStripModel::kNoTab ||
+      GetBrowserWindowCreationStatusForProfile(*_profile) !=
+          BrowserWindowInterface::CreationStatus::kOk) {
     return;
   }
   BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
