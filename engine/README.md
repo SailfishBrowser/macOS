@@ -156,7 +156,8 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   delegate (patches/0026), which asks the shell for every alert, confirm and
   prompt, a background tab's too. Chrome withdraws a confirm or prompt when
   its page navigates or is hidden, and the shell hears of it through
-  `webContentsDidDismissJavaScriptDialog:`. Leave-page confirmations, and the
+  `webContentsDidDismissJavaScriptDialog:`. Answers reach Chrome on a later
+  task, so the shell may answer at once. Leave-page confirmations, and the
   dialogs of pages outside tabs, are Chrome's app-modal dialogs, whose view
   factory the bridge replaces: a wrapped web contents asks the shell, any
   other gets Chrome's own dialog.

@@ -493,14 +493,15 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
   base::WeakPtrFactory<WebContentsDelegateBridge> weak_factory_{this};
 };
 
-// A tab's alert, confirm or prompt, asked of the web contents' delegate, in
+// A tab's alert, confirm or prompt, asked of the web contents' delegate in
 // place of Chrome's Views dialog. It deletes itself once answered or
-// withdrawn.
+// withdrawn. The answer is posted, because the manager takes one only after
+// this dialog is returned to it.
 class TabModalDialog : public javascript_dialogs::TabModalDialogView {
  public:
   static base::WeakPtr<TabModalDialogView> Run(
       ECWebContents* owner,
-      content::JavaScriptDialogType type,
+      ECJavaScriptDialogType type,
       const std::u16string& message,
       const std::u16string& default_text,
       content::JavaScriptDialogManager::DialogClosedCallback callback) {
@@ -508,16 +509,23 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
     base::WeakPtr<TabModalDialogView> weak = dialog->weak_factory_.GetWeakPtr();
     base::WeakPtr<TabModalDialog> weak_dialog =
         dialog->weak_factory_.GetWeakPtr();
-    // ECJavaScriptDialogType matches content::JavaScriptDialogType.
+    // Without the method, alerts go ahead, and confirms and prompts are
+    // declined.
+    if (![owner.delegate
+            respondsToSelector:@selector
+            (webContents:runJavaScriptDialog:message:defaultText:
+                completionHandler:)]) {
+      PostAnswer(weak_dialog, type == ECJavaScriptDialogTypeAlert,
+                 std::u16string());
+      return weak;
+    }
     [owner.delegate webContents:owner
-            runJavaScriptDialog:static_cast<ECJavaScriptDialogType>(type)
+            runJavaScriptDialog:type
                         message:base::SysUTF16ToNSString(message)
                     defaultText:base::SysUTF16ToNSString(default_text)
               completionHandler:^(BOOL accepted, NSString* text) {
-                if (weak_dialog) {
-                  weak_dialog->Answer(accepted,
-                                      base::SysNSStringToUTF16(text));
-                }
+                PostAnswer(weak_dialog, accepted,
+                           base::SysNSStringToUTF16(text));
               }];
     return weak;
   }
@@ -538,6 +546,14 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
       content::JavaScriptDialogManager::DialogClosedCallback callback)
       : owner_(owner), callback_(std::move(callback)) {}
   ~TabModalDialog() override = default;
+
+  static void PostAnswer(base::WeakPtr<TabModalDialog> dialog,
+                         bool accepted,
+                         const std::u16string& text) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&TabModalDialog::Answer, dialog, accepted, text));
+  }
 
   // The callback is the manager's: it answers the page only while its weak
   // pointer to this dialog is live, and deletes nothing.
@@ -571,16 +587,11 @@ class JavaScriptDialogDelegate
       const std::u16string& default_prompt_text,
       content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
       base::OnceClosure dialog_closed_callback) override {
-    ECWebContents* owner = [ECWebContents fromContents:contents_];
-    if (![owner.delegate
-            respondsToSelector:@selector
-            (webContents:runJavaScriptDialog:message:defaultText:
-                completionHandler:)]) {
-      std::move(dialog_callback).Run(false, std::u16string());
-      return nullptr;
-    }
-    return TabModalDialog::Run(owner, dialog_type, message_text,
-                               default_prompt_text, std::move(dialog_callback));
+    // ECJavaScriptDialogType matches content::JavaScriptDialogType.
+    return TabModalDialog::Run([ECWebContents fromContents:contents_],
+                               static_cast<ECJavaScriptDialogType>(dialog_type),
+                               message_text, default_prompt_text,
+                               std::move(dialog_callback));
   }
 
   void WillRunDialog() override {}
