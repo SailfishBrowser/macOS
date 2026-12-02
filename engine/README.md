@@ -1,7 +1,7 @@
 # EngineCore
 
 `EngineCore.framework` is Chromium's browser process, built from our fork of
-Chromium `156.0.8078.48` (`CHROMIUM_VERSION`), with a small Objective-C bridge
+Chromium `159.0.8154.34` (`CHROMIUM_VERSION`), with a small Objective-C bridge
 (`src/EngineCore.h`) that the Swift shell calls.
 
 ## The cut: a `//chrome` embedder with its own browser windows
@@ -540,7 +540,7 @@ fingerprinting protection left to turn on.
 ## Host app requirements
 
 - Embed the framework at
-  `Contents/Frameworks/EngineCore.framework/Versions/156.0.8078.48/` (the
+  `Contents/Frameworks/EngineCore.framework/Versions/159.0.8154.34/` (the
   versioned layout Chrome resolves paths against). Helpers, resources and
   libraries stay inside the framework.
 - `Info.plist`: a `CFBundleIdentifier`, `CFBundleDevelopmentRegion` `en`, and

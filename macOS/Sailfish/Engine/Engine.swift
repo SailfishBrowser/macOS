@@ -143,6 +143,7 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
     if !downloadContexts.contains(context) {
       context.downloadDelegate = self
       context.extensionsDelegate = self
+      context.windowDelegate = self
       downloadContexts.append(context)
       downloadProfiles[context] = profile
       context.downloads.forEach { browserContext(context, downloadDidUpdate: $0) }
@@ -170,8 +171,9 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
       }
     }
     let contents = shown.compactMap { self.contents($0.id) }
-    if windows[space.id] == nil, !contents.isEmpty {
+    if windows[space.id] == nil, !contents.isEmpty,
       let window = ECWindow(browserContext: loadedContext(space.profileID, space.isIncognito))
+    {
       window.delegate = windowDelegate
       windows[space.id] = window
     }
@@ -191,8 +193,7 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
       windows[id]?.tabs = []
       return
     }
-    if windows[id] == nil {
-      let window = ECWindow(browserContext: loadedContext(profile, false))
+    if windows[id] == nil, let window = ECWindow(browserContext: loadedContext(profile, false)) {
       window.delegate = windowDelegate
       windows[id] = window
     }

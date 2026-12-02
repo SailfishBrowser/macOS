@@ -73,17 +73,33 @@ extension Engine {
   @discardableResult
   func makeContents(_ tab: UUID, page id: UUID, _ context: ECBrowserContext) -> ECWebContents {
     let contents = ECWebContents(browserContext: context)
+    prepare(contents, tab, page: id, context)
+    if let state = Self.sessions.load(id), contents.restoreSessionState(state) {
+      restoredPages.insert(id)
+      restoringPages.insert(id)
+    }
+    return contents
+  }
+
+  // A page Chrome made (a script's window.open()) as the one page of a new tab. The engine gave it its opener's
+  // scripts already, which adding again leaves as they are.
+  func adoptContents(_ contents: ECWebContents, _ tab: UUID, _ profile: UUID, _ incognito: Bool) {
+    let context = register(tab, profile, incognito, pages: [PageRecord(id: tab, engine: .chromium)], shown: 0)
+    prepare(contents, tab, page: tab, context)
+  }
+
+  private func prepare(_ contents: ECWebContents, _ tab: UUID, page id: UUID, _ context: ECBrowserContext) {
     contents.delegate = self
     contents.addDocumentStartScript(ProtectedMedia.script)
     contents.addMessageObjectNamed(ProtectedMedia.objectName)
     Fingerprinting.prepare(contents, page: id, context)
     livePages[id] = contents
     owners[ObjectIdentifier(contents)] = (tab, id)
-    if let state = Self.sessions.load(id), contents.restoreSessionState(state) {
-      restoredPages.insert(id)
-      restoringPages.insert(id)
-    }
-    return contents
+  }
+
+  // The profile and incognito state of a loaded context, which Chrome opens windows for.
+  func owner(of context: ECBrowserContext) -> (profile: UUID, incognito: Bool)? {
+    downloadProfiles[context].map { ($0, contexts[$0] !== context) }
   }
 
   func shownRecord(_ tab: UUID) -> PageRecord? {
@@ -416,5 +432,14 @@ extension Engine {
     (page as? ECWebContents)?.delegate = nil
     pendingSheets.removeValue(forKey: id)?.forEach { $0() }
     return page
+  }
+}
+
+// A window Chrome opened for a page (a script's window.open() with window features): its page reaches the window
+// delegate, which makes it a tab.
+extension Engine: @preconcurrency ECBrowserContextWindowDelegate {
+  @objc(browserContext:didOpenWindow:popup:)
+  func browserContext(_ context: ECBrowserContext, didOpen window: ECWindow, popup: Bool) {
+    window.delegate = windowDelegate
   }
 }

@@ -87,6 +87,29 @@ extension Shell: @preconcurrency ECWindowDelegate {
     return contents
   }
 
+  // A page Chrome put in a window (a script's window.open()) becomes a tab of the window's space. A window Chrome opened
+  // belongs to no space, so its page joins the frontmost window's selected space when that has the page's profile,
+  // else the first space that has it.
+  func window(_ window: ECWindow, didAddTab contents: ECWebContents, at index: Int, active: Bool) {
+    guard let owner = Engine.shared.owner(of: contents.browserContext) else { return contents.close() }
+    let spaceID = Engine.shared.windows.first(where: { $0.value === window })?.key
+    let front = store.toastWindowID.flatMap { store.windows[id: $0] }
+    let target = ([front].compactMap { $0 } + store.windows).lazy.compactMap { window -> (UUID, UUID)? in
+      if let spaceID {
+        return window.spaces.spaces[id: spaceID] != nil ? (window.id, spaceID) : nil
+      }
+      return ([window.spaces.selected] + window.spaces.spaces)
+        .first { $0.profileID == owner.profile && $0.isIncognito == owner.incognito }
+        .map { (window.id, $0.id) }
+    }.first
+    guard let (windowID, space) = target else { return contents.close() }
+    let tab = UUID()
+    Engine.shared.adoptContents(contents, tab, owner.profile, owner.incognito)
+    let url = contents.url ?? URL(string: "about:blank")!
+    store.send(.windows(.element(id: windowID, action: .tab(.adopt(tab, url, active: active || spaceID == nil), in: space))))
+    syncExtensionWindows()
+  }
+
   func window(_ window: ECWindow, activateTab contents: ECWebContents) {
     Engine.shared.tab(of: contents).map { _ = store.send(.engine(.activateRequested(tab: $0))) }
   }
