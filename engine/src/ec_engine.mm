@@ -153,6 +153,9 @@ NSMenu* g_dock_menu;
   strings.push_back("--disable-blink-features=" +
                     base::JoinString(disabled_blink_features, ","));
   strings.push_back("--no-startup-window");
+  // A page's window.print() would open print preview, a web-modal dialog
+  // EngineCore's windows cannot host, so it opens the macOS print panel.
+  strings.push_back("--disable-print-preview");
   strings.push_back("--no-first-run");
   strings.push_back("--no-default-browser-check");
   // Non-official builds turn on the experiments in

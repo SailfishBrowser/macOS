@@ -214,7 +214,8 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   download prompt), copy image, inspect (`DevToolsWindow`, in its own
   window), look up, writing direction and copy link to highlight (Blink's
   text fragment generator). Page commands are on `ECWebContents`: save page,
-  print (the system dialog, as with print preview disabled), translate
+  print (the system dialog; a page's `window.print()` opens it too, as
+  print preview is off with `--disable-print-preview`), translate
   (`TranslateManager`, as the menu item does), undo, redo and paste and
   match style. Opening a link in a new tab is the shell's own new tab.
 - New windows: a link with a target or a modified click asks the shell with
