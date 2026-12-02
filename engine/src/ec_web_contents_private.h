@@ -49,6 +49,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Chrome is deleting the tab: the web contents is closed and the delegate is
 // told on a later task.
 - (void)tabWillBeDeleted;
+// The web contents is being destroyed without having been deleted as a tab.
+- (void)contentsWillBeDestroyed;
 // Keeps the web contents of a tab whose browser is going, when quitting,
 // until the shell closes it.
 - (void)keepContents:(std::unique_ptr<content::WebContents>)contents;

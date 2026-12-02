@@ -266,6 +266,10 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
 
   using content::WebContentsObserver::Observe;
 
+  // A page Chrome made that is destroyed before it became a tab (its opener
+  // closed, or no browser took it) was never the shell's.
+  void WebContentsDestroyed() override { [owner_ contentsWillBeDestroyed]; }
+
   void OnZoomChanged(
       const zoom::ZoomController::ZoomChangedEventData& data) override {
     if ([owner_.delegate
@@ -1877,6 +1881,10 @@ void OfferToSaveCard(
     return;
   }
   [ECWindow deleteContents:contents];
+}
+
+- (void)contentsWillBeDestroyed {
+  [self detach];
 }
 
 - (void)keepContents:(std::unique_ptr<content::WebContents>)contents {

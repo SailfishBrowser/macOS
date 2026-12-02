@@ -469,12 +469,13 @@ void RegisterWindowFunctions() {
   int index = 0;
   for (ECWebContents* tab in _tabs) {
     content::WebContents* contents = tab.contents;
-    if (!contents) {
+    tabs::TabInterface* tabInterface =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (!tabInterface) {
       continue;
     }
-    TabStripModel* from = tabs::TabInterface::GetFromContents(contents)
-                              ->GetBrowserWindowInterface()
-                              ->GetTabStripModel();
+    TabStripModel* from =
+        tabInterface->GetBrowserWindowInterface()->GetTabStripModel();
     if (from != strip) {
       strip->InsertDetachedTabAt(
           index,
@@ -678,10 +679,13 @@ void RegisterWindowFunctions() {
     if (!contents) {
       return;
     }
+    tabs::TabInterface* tab =
+        tabs::TabInterface::MaybeGetFromContents(contents.get());
+    if (!tab) {
+      return;
+    }
     base::AutoReset<bool> changing(&g_bridge_changing, true);
-    TabStripModel* strip = tabs::TabInterface::GetFromContents(contents.get())
-                               ->GetBrowserWindowInterface()
-                               ->GetTabStripModel();
+    TabStripModel* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
     strip->DetachAndDeleteWebContentsAt(
         strip->GetIndexOfWebContents(contents.get()));
   };
