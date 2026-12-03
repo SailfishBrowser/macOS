@@ -200,29 +200,29 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   // its tab had none, and the viewer left the page blank. While it shows a WebKit page the window has no tab, as a
   // space's window leaves such a tab out.
   func syncLittleWindow(_ id: UUID, profile: UUID, tab: UUID) {
-    syncPageWindow(.littleSailfish(id), loadedContext(profile, false), tab: tab)
+    syncPageWindow(.littleSailfish(id), loadedContext(profile, false), tab: tab, isExtensionWindow: true)
   }
 
-  // A Peek's page as a window of its own while the Peek is open, as Chrome lets only a window's active tab go full
-  // screen or lock the pointer.
+  // A Peek's page as a window of its own while the Peek is open, as Chrome lets only a window's active tab lock the
+  // pointer. Extensions neither see it nor take it for their focused window, so the space under the Peek stays theirs.
   func syncPeekWindow(_ tab: UUID, profile: UUID, incognito: Bool) {
-    syncPageWindow(.peek(tab: tab), loadedContext(profile, incognito), tab: tab)
+    syncPageWindow(.peek(tab: tab), loadedContext(profile, incognito), tab: tab, isExtensionWindow: false)
   }
 
-  private func syncPageWindow(_ id: WindowKey, _ context: ECBrowserContext, tab: UUID) {
+  private func syncPageWindow(_ id: WindowKey, _ context: ECBrowserContext, tab: UUID, isExtensionWindow: Bool) {
     guard let contents = self.contents(tab) else {
       windows[id]?.tabs = []
       return
     }
-    if windows[id] == nil, let window = ECWindow(browserContext: context) {
+    if windows[id] == nil, let window = ECWindow(browserContext: context, visibleToExtensions: isExtensionWindow) {
       window.delegate = windowDelegate
       windows[id] = window
     }
     guard let window = windows[id] else { return }
     window.tabs = [contents]
     window.activeTab = contents
-    if !window.isFocused {
-      window.isFocused = true
+    if window.isFocused != isExtensionWindow {
+      window.isFocused = isExtensionWindow
     }
   }
 
