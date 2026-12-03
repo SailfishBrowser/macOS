@@ -282,6 +282,45 @@ bool StripIsNotifying() {
   return g_notifying > 0;
 }
 
+namespace {
+
+// Moves a closing window's tabs to its context's hidden window (`hidden`, null
+// for the hidden window itself or once the context closed), keeps them or
+// deletes them, then destroys the browser, running no unload handler.
+void CloseBrowser(base::WeakPtr<BrowserWindowInterface> browser,
+                  base::WeakPtr<BrowserWindowInterface> hidden,
+                  bool keeping_pages) {
+  if (!browser) {
+    return;
+  }
+  TabStripModel* strip = browser->GetTabStripModel();
+  {
+    base::AutoReset<bool> changing(&g_bridge_changing, true);
+    while (!strip->empty()) {
+      if (hidden) {
+        TabStripModel* to = hidden->GetTabStripModel();
+        to->InsertDetachedTabAt(to->count(),
+                                strip->DetachTabAtForInsertion(0),
+                                AddTabTypes::ADD_NONE);
+      } else if (keeping_pages) {
+        content::WebContents* contents = strip->GetWebContentsAt(0);
+        [[ECWebContents fromContents:contents]
+            keepContents:strip->DetachWebContentsAtForInsertion(0)];
+      } else {
+        [[ECWebContents fromContents:strip->GetWebContentsAt(0)]
+            tabWillBeDeleted];
+        strip->DetachAndDeleteWebContentsAt(0);
+      }
+    }
+  }
+  UnloadController* unload = UnloadController::From(browser.get());
+  unload->set_force_skip_warning_user_on_close(true);
+  unload->OnWindowClosing();
+  BrowserManagerService::SynchronouslyDestroyBrowser(browser.get());
+}
+
+}  // namespace
+
 void RegisterWindowFunctions() {
   ExtensionFunctionRegistry& registry = ExtensionFunctionRegistry::GetInstance();
   registry.RegisterFunction<EngineTabsCreateFunction>();
@@ -326,7 +365,9 @@ void RegisterWindowFunctions() {
 
 // Every browser of the context's profile is made with the same params, saved
 // by nothing (patches/0027 keeps the session services off as well).
-- (instancetype)initWithContext:(ECBrowserContext*)context hidden:(BOOL)hidden {
+- (instancetype)initWithContext:(ECBrowserContext*)context
+                         hidden:(BOOL)hidden
+            visibleToExtensions:(BOOL)visibleToExtensions {
   Profile* profile = context.profile;
   if (GetBrowserWindowCreationStatusForProfile(*profile) !=
       BrowserWindowInterface::CreationStatus::kOk) {
@@ -342,7 +383,7 @@ void RegisterWindowFunctions() {
     params.should_trigger_session_restore = false;
     BrowserWindowInterface* browser;
     {
-      EngineBrowserWindow::ScopedOwner owner(self, hidden);
+      EngineBrowserWindow::ScopedOwner owner(self, hidden, visibleToExtensions);
       browser = CreateBrowserWindow(std::move(params));
     }
     [self observe:browser];
@@ -352,11 +393,18 @@ void RegisterWindowFunctions() {
 }
 
 - (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
-  return [self initWithContext:context hidden:NO];
+  return [self initWithContext:context hidden:NO visibleToExtensions:YES];
+}
+
+- (instancetype)initWithBrowserContext:(ECBrowserContext*)context
+                   visibleToExtensions:(BOOL)visibleToExtensions {
+  return [self initWithContext:context
+                        hidden:NO
+           visibleToExtensions:visibleToExtensions];
 }
 
 - (instancetype)initHiddenWithBrowserContext:(ECBrowserContext*)context {
-  return [self initWithContext:context hidden:YES];
+  return [self initWithContext:context hidden:YES visibleToExtensions:NO];
 }
 
 - (instancetype)initWithBrowser:(BrowserWindowInterface*)browser
@@ -447,10 +495,13 @@ void RegisterWindowFunctions() {
   __weak ECWindow* weakSelf = self;
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(^{
-        ECWindow* window = weakSelf;
-        window->_syncPosted = NO;
-        [window applyTabs];
+        [weakSelf applyPostedSync];
       }));
+}
+
+- (void)applyPostedSync {
+  _syncPosted = NO;
+  [self applyTabs];
 }
 
 // A tab from another window moves here with its tab features, as a tab
@@ -466,12 +517,13 @@ void RegisterWindowFunctions() {
   int index = 0;
   for (ECWebContents* tab in _tabs) {
     content::WebContents* contents = tab.contents;
-    if (!contents) {
+    tabs::TabInterface* tabInterface =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (!tabInterface) {
       continue;
     }
-    TabStripModel* from = tabs::TabInterface::GetFromContents(contents)
-                              ->GetBrowserWindowInterface()
-                              ->GetTabStripModel();
+    TabStripModel* from =
+        tabInterface->GetBrowserWindowInterface()->GetTabStripModel();
     if (from != strip) {
       strip->InsertDetachedTabAt(
           index,
@@ -517,10 +569,13 @@ void RegisterWindowFunctions() {
   __weak ECWindow* weakSelf = self;
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(^{
-        ECWindow* window = weakSelf;
-        window->_activationPosted = NO;
-        [window applyActiveTab];
+        [weakSelf applyPostedActivation];
       }));
+}
+
+- (void)applyPostedActivation {
+  _activationPosted = NO;
+  [self applyActiveTab];
 }
 
 // A change Chrome made: a page it placed here (window.open(), a link Chrome
@@ -626,6 +681,9 @@ void RegisterWindowFunctions() {
   [self closeKeepingPages:NO];
 }
 
+// The window stops being the shell's at once; its tabs move and its browser
+// goes now or, while a strip tells its observers of a change (the shell may
+// close a window from inside its own strip's notification), on a later task.
 - (void)closeKeepingPages:(BOOL)keepingPages {
   BrowserWindowInterface* browser = self.browser;
   _closing = YES;
@@ -633,35 +691,21 @@ void RegisterWindowFunctions() {
   if (!browser) {
     return;
   }
-  TabStripModel* strip = browser->GetTabStripModel();
-  strip->RemoveObserver(_observer.get());
+  browser->GetTabStripModel()->RemoveObserver(_observer.get());
   _observer.reset();
   EngineBrowserWindow::From(browser)->set_closing();
-  {
-    base::AutoReset<bool> changing(&g_bridge_changing, true);
-    BrowserWindowInterface* hidden =
-        _hidden ? nullptr : _context.hiddenWindow.browser;
-    while (!strip->empty()) {
-      if (hidden) {
-        TabStripModel* to = hidden->GetTabStripModel();
-        to->InsertDetachedTabAt(to->count(),
-                                strip->DetachTabAtForInsertion(0),
-                                AddTabTypes::ADD_NONE);
-      } else if (keepingPages) {
-        content::WebContents* contents = strip->GetWebContentsAt(0);
-        [[ECWebContents fromContents:contents]
-            keepContents:strip->DetachWebContentsAtForInsertion(0)];
-      } else {
-        [[ECWebContents fromContents:strip->GetWebContentsAt(0)]
-            tabWillBeDeleted];
-        strip->DetachAndDeleteWebContentsAt(0);
-      }
-    }
+  BrowserWindowInterface* hidden =
+      _hidden ? nullptr : _context.hiddenWindow.browser;
+  base::OnceClosure close = base::BindOnce(
+      &CloseBrowser, browser->GetWeakPtr(),
+      hidden ? hidden->GetWeakPtr() : base::WeakPtr<BrowserWindowInterface>(),
+      keepingPages);
+  if (!StripIsNotifying()) {
+    std::move(close).Run();
+    return;
   }
-  UnloadController* unload = UnloadController::From(browser);
-  unload->set_force_skip_warning_user_on_close(true);
-  unload->OnWindowClosing();
-  BrowserManagerService::SynchronouslyDestroyBrowser(browser);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                           std::move(close));
 }
 
 // Deletes the tab now, or on a later task while a strip tells its observers
@@ -672,10 +716,13 @@ void RegisterWindowFunctions() {
     if (!contents) {
       return;
     }
+    tabs::TabInterface* tab =
+        tabs::TabInterface::MaybeGetFromContents(contents.get());
+    if (!tab) {
+      return;
+    }
     base::AutoReset<bool> changing(&g_bridge_changing, true);
-    TabStripModel* strip = tabs::TabInterface::GetFromContents(contents.get())
-                               ->GetBrowserWindowInterface()
-                               ->GetTabStripModel();
+    TabStripModel* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
     strip->DetachAndDeleteWebContentsAt(
         strip->GetIndexOfWebContents(contents.get()));
   };

@@ -340,7 +340,9 @@ NSHashTable<ECBrowserContext*>* Contexts() {
   content::WebContents* contents = tab.contents;
   if (!hidden || !contents ||
       hidden->GetTabStripModel()->GetIndexOfWebContents(contents) ==
-          TabStripModel::kNoTab) {
+          TabStripModel::kNoTab ||
+      GetBrowserWindowCreationStatusForProfile(*_profile) !=
+          BrowserWindowInterface::CreationStatus::kOk) {
     return;
   }
   BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
@@ -429,6 +431,12 @@ NSHashTable<ECBrowserContext*>* Contexts() {
 
 + (void)releaseBrowsersForQuit {
   for (ECBrowserContext* context in Contexts().allObjects) {
+    // The shell keeps no incognito page, and an incognito profile goes with
+    // its last browser, so the context closes, its pages before its browsers.
+    if (context->_profile && context->_profile->IsOffTheRecord()) {
+      [context close];
+      continue;
+    }
     for (ECWindow* window in context->_windows.allObjects) {
       if (window != context->_hiddenWindow) {
         [window close];

@@ -456,10 +456,10 @@ EC_EXPORT
               forOrigin:(NSURL*)origin
       completionHandler:(void (^)(BOOL allow))completionHandler;
 // `text` is the prompt's answer. Without this method alerts return at once,
-// confirms and prompts return false and pages are left without asking.
-// Chrome withdraws a confirm or prompt when its page navigates or is hidden
-// (a tab or space switch), and reports it to
-// webContentsDidDismissJavaScriptDialog:.
+// confirms and prompts return false and pages are left without asking. Each
+// tab asks its own leave-page questions, and a hidden tab's dialog stays until
+// it is answered. Chrome withdraws a dialog when its page navigates, and
+// reports it to webContentsDidDismissJavaScriptDialog:.
 - (void)webContents:(ECWebContents*)contents
     runJavaScriptDialog:(ECJavaScriptDialogType)type
                 message:(NSString*)message
@@ -468,6 +468,19 @@ EC_EXPORT
 // The engine withdrew the dialog runJavaScriptDialog: asked for; the shell
 // takes it down. Its completion handler is ignored from now on.
 - (void)webContentsDidDismissJavaScriptDialog:(ECWebContents*)contents;
+// An HTTP Basic or Digest challenge from `host`, a server or a proxy. The
+// completion handler takes a name and password, or a nil user to cancel,
+// which shows the server's response. Without this method every challenge is
+// cancelled.
+- (void)webContents:(ECWebContents*)contents
+    requestsCredentialForHost:(NSString*)host
+            completionHandler:(void (^)(NSString* _Nullable user,
+                                        NSString* _Nullable password))
+                                  completionHandler;
+// The engine withdrew the request requestsCredentialForHost: made (the page
+// went away, or another tab answered the same challenge); the shell takes its
+// prompt down. Its completion handler is ignored from now on.
+- (void)webContentsDidDismissCredentialRequest:(ECWebContents*)contents;
 // The page's load progress changed, 0 to 1; 1 once the load finished.
 - (void)webContents:(ECWebContents*)contents
     didChangeLoadProgress:(double)progress;
@@ -586,7 +599,8 @@ EC_EXPORT
 
 EC_EXPORT
 @interface ECWebContents : NSObject
-- (instancetype)initWithBrowserContext:(ECBrowserContext*)context;
+// Nil once the context is closed or quitting has begun.
+- (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context;
 - (instancetype)init NS_UNAVAILABLE;
 @property(readonly) ECBrowserContext* browserContext;
 
@@ -836,6 +850,10 @@ EC_EXPORT
 @interface ECWindow : NSObject
 // nil when the context's profile can open no windows (Chrome is quitting).
 - (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context;
+// A window extensions never see (chrome.windows, chrome.tabs, their current
+// window), as for a page shown over another window's.
+- (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context
+                            visibleToExtensions:(BOOL)visibleToExtensions;
 - (instancetype)init NS_UNAVAILABLE;
 @property(weak, nullable) id<ECWindowDelegate> delegate;
 // The window's tabs in order; a web contents is in at most one window, and a
@@ -848,7 +866,9 @@ EC_EXPORT
 // window is the focused one, else the one focused last.
 @property(nonatomic, getter=isFocused) BOOL focused;
 // Moves the tabs to no window and closes the browser, running no unload
-// handlers. A window released without close closes itself.
+// handlers; called from inside a window delegate callback, the tabs move and
+// the browser closes on a later task. A window released without close closes
+// itself.
 - (void)close;
 @end
 

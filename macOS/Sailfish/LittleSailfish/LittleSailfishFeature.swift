@@ -44,6 +44,8 @@ struct LittleSailfishFeature {
   }
 
   enum Action {
+    // A page Chrome already made, such as a script's popup, which becomes this Little Sailfish's tab.
+    case adopt(Tab.ID, URL)
     case commandBar(PresentationAction<CommandBarFeature.Action>)
     case delegate(Delegate)
     case dismissHint
@@ -92,6 +94,12 @@ struct LittleSailfishFeature {
         state.commandBar = CommandBarFeature.State(tabs: [], profile: state.profileID, query: tab.url.absoluteString)
         return .none
 
+      case let .adopt(id, url):
+        let tab = newTab(id, url)
+        state.tab = tab
+        state.commandBar = nil
+        return .run { [id = state.id, profile = state.profileID] _ in await engine.littleWindow(id, profile, tab.id) }
+
       case let .open(url):
         let url = url.chromePage
         state.commandBar = nil
@@ -128,11 +136,15 @@ struct LittleSailfishFeature {
     }
   }
 
+  private func newTab(_ id: Tab.ID, _ url: URL) -> Tab {
+    Tab(
+      id: id, url: url, title: url.host() ?? url.absoluteString, placement: .unpinned, createdAt: now,
+      lastActiveAt: now, isLive: true)
+  }
+
   // A fresh page of the profile showing the URL.
   private func load(_ url: URL, _ state: inout State) -> Effect<Action> {
-    let tab = Tab(
-      id: uuid(), url: url, title: url.host() ?? url.absoluteString, placement: .unpinned, createdAt: now,
-      lastActiveAt: now, isLive: true)
+    let tab = newTab(uuid(), url)
     state.tab = tab
     return .run { [id = state.id, profile = state.profileID] _ in
       await engine.create(tab.id, profile, false, tab.pages, tab.shownPage, url)

@@ -106,7 +106,8 @@ Upstream changes (`patches/`):
 24. Let the browser window handle a tab's context menu (the shell's menu).
 25. Tell the browser window about a hovered link.
 26. Let the embedder present a tab's JavaScript dialogs (a
-    `TabModalDialogManagerDelegate` factory in `TabFeatures`).
+    `TabModalDialogManagerDelegate` factory in `TabFeatures`), ask a tab's
+    leave-page questions per tab and keep a hidden tab's dialog.
 27. Let the embedder turn off the session and tab restore services.
 28. Let the browser window answer repost and hung-page prompts, whose
     Chrome dialogs are web-modal.
@@ -114,6 +115,13 @@ Upstream changes (`patches/`):
     (the shell's new windows), and prepare a page a script opens before it
     navigates.
 30. Let a browser window stay out of extension APIs (the hidden window).
+31. Let the embedder ask for HTTP credentials (a `LoginHandler` factory).
+32. Show no Views dialog or bubble in a window without a dialog host:
+    Payment Request, device choosers and Bluetooth pairing, the safety tip
+    and suspicious-site bubbles, File System Access prompts, the password
+    account chooser and leak warning, the client certificate selector,
+    FedCM, digital credentials and web app install dialogs each end their
+    request as they do when they cannot show.
 
 Patches 3 (tab helpers, removed from Chrome in 158), 6 (upstream in 159), 14
 and 17 (Chrome's own code works through the window's `Browser`) are gone.
@@ -153,17 +161,37 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   (`set_view_factory_for_testing`, its only seam) for one that asks the
   shell. Allow and deny persist as content settings, as Chrome's bubble does.
 - JavaScript dialogs: a tab's `TabModalDialogManager` asks the bridge's
-  delegate (patches/0026), which asks the shell for every alert, confirm and
-  prompt, a background tab's too. Chrome withdraws a confirm or prompt when
-  its page navigates or is hidden, and the shell hears of it through
-  `webContentsDidDismissJavaScriptDialog:`. Leave-page confirmations, and the
-  dialogs of pages outside tabs, are Chrome's app-modal dialogs, whose view
-  factory the bridge replaces: a wrapped web contents asks the shell, any
-  other gets Chrome's own dialog.
+  delegate (patches/0026), which asks the shell for every alert, confirm,
+  prompt and leave-page question, a background tab's too. Each tab asks its
+  own leave-page questions, so one left unanswered holds back no other tab,
+  and a dialog stays open while its tab is hidden (a tab or space switch)
+  until the user answers it. Chrome withdraws a dialog when its page
+  navigates, and the shell hears of it through
+  `webContentsDidDismissJavaScriptDialog:`. Answers reach Chrome on a later
+  task, so the shell may answer at once. The dialogs of pages outside tabs
+  are Chrome's app-modal dialogs, whose view factory the bridge replaces: a
+  wrapped web contents asks the shell, any other gets Chrome's own dialog.
+- HTTP sign-in: a Basic or Digest challenge from a server or proxy asks the
+  shell for a name and password (patches/0031,
+  `webContents:requestsCredentialForHost:completionHandler:`); a nil name
+  cancels and the page shows the server's response. Chrome withdraws the
+  request when the page goes away or another tab answers the same
+  challenge, through `webContentsDidDismissCredentialRequest:`.
+- Chrome's other dialogs and bubbles: the browser window gives its tabs no
+  host for Chrome's web-modal dialogs, so each page-reachable feature that
+  would show one ends its request as it does when it cannot show
+  (patches/0032): `PaymentRequest.show()` rejects, a WebUSB, WebHID, Web
+  Serial or Web Bluetooth device request finds no device, a File System
+  Access permission is not granted, a saved-password `credentials.get()`
+  resolves with none, a client certificate request continues without one,
+  and FedCM, digital credential and web app install requests fail. The
+  lookalike-site safety tip and the password leak warning are not shown.
 - File chooser: Chrome's `FileSelectHelper` shows macOS's open panel as a
   sheet on the page's window.
-- Lifecycle: `close` detaches the bridge's observers and deletes the tab
-  (`DetachAndDeleteWebContentsAt`), running no unload handlers and writing
+- Lifecycle: `initWithBrowserContext:` returns nil once the context is
+  closed or quitting has begun. `close` detaches the bridge's observers and
+  deletes the tab (`DetachAndDeleteWebContentsAt`), running no unload
+  handlers and writing
   no recently closed entry; a web contents released without `close` closes
   in `dealloc`, the accessors of a closed one return nil, empty or NO, and
   its view stays, detached. A page Chrome made (window.open()) is kept by its
@@ -188,7 +216,8 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   download prompt), copy image, inspect (`DevToolsWindow`, in its own
   window), look up, writing direction and copy link to highlight (Blink's
   text fragment generator). Page commands are on `ECWebContents`: save page,
-  print (the system dialog, as with print preview disabled), translate
+  print (the system dialog; a page's `window.print()` opens it too, as
+  print preview is off with `--disable-print-preview`), translate
   (`TranslateManager`, as the menu item does), undo, redo and paste and
   match style. Opening a link in a new tab is the shell's own new tab.
 - New windows: a link with a target or a modified click asks the shell with
@@ -255,6 +284,11 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
   `getDisplayMedia()` is refused (`prefs::kScreenCaptureAllowed` off), as
   content's defaults did. Camera and microphone requests reach the shell's
   permission prompt.
+- Picture in Picture: Chrome's automatic Picture in Picture is off, both its
+  browser-initiated features and, through each context's default content
+  setting (Block), a site's own `enterpictureinpicture` request, since Chrome
+  would show its prompt in that window. The shell's mini player still puts a
+  video in Picture in Picture through `MediaSession`.
 - Downloads: Chrome's `DownloadManager` and its delegate choose the path
   (`~/Downloads`) and the context reports every download to its
   `downloadDelegate`. Chrome's download bubble sets incognito profiles to
@@ -271,13 +305,15 @@ denied or cancelled (permissions stay pending, Chrome's context menu shows).
 - Cards: a submitted form holding a new card makes Chrome offer to keep it
   on this Mac, and the bridge hands the offer to the shell with the card's
   network and last four digits (patches/0015), in place of Chrome's save
-  card bubble, which needs a tab interface our tabs lack. The shell answers
+  card bubble, which the browser window's `EngineAutofillBubbleHandler`
+  never shows. The shell answers
   Save, Decline or Ignore, which Chrome receives as accepted, declined or
   nothing at all. Offers Chrome would show only as an icon and offers from a
   page that is not secure are dropped unanswered. The dropdown's "Save card
   for faster checkout" entry, whose dialog crashed without a tab, is not
   offered (patches/0016), "Manage Payment Methods..." opens the Payments
-  settings page as a new tab (patches/0017), and security codes are kept
+  settings page, which Chrome places in a window and the shell adopts as a
+  tab (`window:didAddTab:`), and security codes are kept
   only once the user turns on "Save security codes" (patches/0018).
 - Built-in extensions: `loadBuiltInExtensionAtPath:` registers an unpacked
   extension with the profile's `ComponentLoader` (`AddOrReplace`, the one
@@ -377,7 +413,9 @@ scripts, service workers, `webNavigation` and the rest. The bridge adds:
   `onActivated`, `onMoved`, `onAttached`, `onDetached`, `onRemoved`,
   `windows.onCreated`, `onRemoved`, `onFocusChanged`) as the shell changes
   them. The context's hidden window is never seen (patches/0030): a tab
-  moving into it is detached, and one moving out of it attached. The
+  moving into it is detached, and one moving out of it attached. Nor is a
+  window made with `initWithBrowserContext:visibleToExtensions:NO`, which
+  is never an extension's current window either. The
   functions that would change the shell's windows are replaced
   (`ExtensionFunctionRegistry` keeps the last registration): `tabs.create`,
   `update` (URL, active) and `remove` ask the window's delegate, and
@@ -535,7 +573,10 @@ fingerprinting protection left to turn on.
 - Quitting closes no page through Chrome: as Chrome starts closing its
   browsers, the engine destroys its own, keeping their pages alive without
   a tab until the shell closes them on `NSApplicationWillTerminateNotification`
-  (after saving their `sessionState`), so no unload handler runs.
+  (after saving their `sessionState`), so no unload handler runs. Incognito
+  pages close first, so their profile outlives them. ⌘Q quits at once:
+  Chrome's hold-to-quit panel is off (`browser.confirm_to_quit`), and the
+  shell asks before quitting itself.
 
 ## Host app requirements
 

@@ -30,6 +30,7 @@
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.h"
+#include "chrome/browser/ui/login/login_handler.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -266,6 +267,10 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
 
   using content::WebContentsObserver::Observe;
 
+  // A page Chrome made that is destroyed before it became a tab (its opener
+  // closed, or no browser took it) was never the shell's.
+  void WebContentsDestroyed() override { [owner_ contentsWillBeDestroyed]; }
+
   void OnZoomChanged(
       const zoom::ZoomController::ZoomChangedEventData& data) override {
     if ([owner_.delegate
@@ -489,31 +494,44 @@ class WebContentsDelegateBridge : public content::WebContentsObserver,
   base::WeakPtrFactory<WebContentsDelegateBridge> weak_factory_{this};
 };
 
-// A tab's alert, confirm or prompt, asked of the web contents' delegate, in
-// place of Chrome's Views dialog. It deletes itself once answered or
-// withdrawn.
-class TabModalDialog : public javascript_dialogs::TabModalDialogView {
+// A tab's alert, confirm, prompt or leave-page question, asked of the web
+// contents' delegate in place of Chrome's Views dialog. It deletes itself
+// once answered or withdrawn, or as its page goes, as Chrome's dialog closes
+// with its tab before the manager expects no dialog. The answer is posted,
+// because the manager takes one only after this dialog is returned to it.
+class TabModalDialog : public javascript_dialogs::TabModalDialogView,
+                       public content::WebContentsObserver {
  public:
   static base::WeakPtr<TabModalDialogView> Run(
-      ECWebContents* owner,
-      content::JavaScriptDialogType type,
+      content::WebContents* contents,
+      ECJavaScriptDialogType type,
       const std::u16string& message,
       const std::u16string& default_text,
       content::JavaScriptDialogManager::DialogClosedCallback callback) {
-    auto* dialog = new TabModalDialog(owner, std::move(callback));
+    auto* dialog = new TabModalDialog(contents, std::move(callback));
+    ECWebContents* owner = dialog->owner_;
     base::WeakPtr<TabModalDialogView> weak = dialog->weak_factory_.GetWeakPtr();
     base::WeakPtr<TabModalDialog> weak_dialog =
         dialog->weak_factory_.GetWeakPtr();
-    // ECJavaScriptDialogType matches content::JavaScriptDialogType.
+    // Without the method, alerts and leave-page questions go ahead, and
+    // confirms and prompts are declined.
+    if (![owner.delegate
+            respondsToSelector:@selector
+            (webContents:runJavaScriptDialog:message:defaultText:
+                completionHandler:)]) {
+      PostAnswer(weak_dialog,
+                 type == ECJavaScriptDialogTypeAlert ||
+                     type == ECJavaScriptDialogTypeBeforeUnload,
+                 std::u16string());
+      return weak;
+    }
     [owner.delegate webContents:owner
-            runJavaScriptDialog:static_cast<ECJavaScriptDialogType>(type)
+            runJavaScriptDialog:type
                         message:base::SysUTF16ToNSString(message)
                     defaultText:base::SysUTF16ToNSString(default_text)
               completionHandler:^(BOOL accepted, NSString* text) {
-                if (weak_dialog) {
-                  weak_dialog->Answer(accepted,
-                                      base::SysNSStringToUTF16(text));
-                }
+                PostAnswer(weak_dialog, accepted,
+                           base::SysNSStringToUTF16(text));
               }];
     return weak;
   }
@@ -528,12 +546,24 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
 
   std::u16string GetUserInput() override { return input_; }
 
+  void WebContentsDestroyed() override { CloseDialogWithoutCallback(); }
+
  private:
   TabModalDialog(
-      ECWebContents* owner,
+      content::WebContents* contents,
       content::JavaScriptDialogManager::DialogClosedCallback callback)
-      : owner_(owner), callback_(std::move(callback)) {}
+      : content::WebContentsObserver(contents),
+        owner_([ECWebContents fromContents:contents]),
+        callback_(std::move(callback)) {}
   ~TabModalDialog() override = default;
+
+  static void PostAnswer(base::WeakPtr<TabModalDialog> dialog,
+                         bool accepted,
+                         const std::u16string& text) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&TabModalDialog::Answer, dialog, accepted, text));
+  }
 
   // The callback is the manager's: it answers the page only while its weak
   // pointer to this dialog is live, and deletes nothing.
@@ -551,8 +581,9 @@ class TabModalDialog : public javascript_dialogs::TabModalDialogView {
 
 // TabModalDialogManager's delegate for EngineCore's tabs (patches/0026).
 // Every dialog goes to the shell, as before the tabs were in browsers: a
-// background tab's dialog is not held back, since the shell decides what to
-// show.
+// background tab's dialog is not held back, a hidden tab's dialog stays until
+// the user answers it, and each tab asks its own leave-page questions, since
+// the shell decides what to show.
 class JavaScriptDialogDelegate
     : public javascript_dialogs::TabModalDialogManagerDelegate {
  public:
@@ -567,16 +598,25 @@ class JavaScriptDialogDelegate
       const std::u16string& default_prompt_text,
       content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
       base::OnceClosure dialog_closed_callback) override {
-    ECWebContents* owner = [ECWebContents fromContents:contents_];
-    if (![owner.delegate
-            respondsToSelector:@selector
-            (webContents:runJavaScriptDialog:message:defaultText:
-                completionHandler:)]) {
-      std::move(dialog_callback).Run(false, std::u16string());
-      return nullptr;
-    }
-    return TabModalDialog::Run(owner, dialog_type, message_text,
-                               default_prompt_text, std::move(dialog_callback));
+    // ECJavaScriptDialogType matches content::JavaScriptDialogType.
+    return TabModalDialog::Run(contents_,
+                               static_cast<ECJavaScriptDialogType>(dialog_type),
+                               message_text, default_prompt_text,
+                               std::move(dialog_callback));
+  }
+
+  bool KeepsDialogsWhenHidden() override { return true; }
+  bool RunsBeforeUnloadDialogs() override { return true; }
+
+  base::WeakPtr<javascript_dialogs::TabModalDialogView>
+  CreateBeforeUnloadDialog(content::WebContents* web_contents,
+                           bool is_reload,
+                           content::JavaScriptDialogManager::DialogClosedCallback
+                               dialog_callback) override {
+    return TabModalDialog::Run(contents_,
+                               ECJavaScriptDialogTypeBeforeUnload,
+                               std::u16string(), std::u16string(),
+                               std::move(dialog_callback));
   }
 
   void WillRunDialog() override {}
@@ -590,10 +630,70 @@ class JavaScriptDialogDelegate
   const raw_ptr<content::WebContents> contents_;
 };
 
-// Chrome's app-modal dialogs, which leave-page confirmations always use and
-// which pages outside tabs (an extension's) use for every dialog. A web
-// contents the bridge wrapped asks its delegate; any other gets Chrome's own
-// dialog, as before.
+// An HTTP Basic or Digest challenge, asked of the web contents' delegate in
+// place of Chrome's Views dialog (patches/0031). The answer is posted, because
+// answering ends the handler, which Chrome may still be building.
+class LoginPrompt : public LoginHandler {
+ public:
+  LoginPrompt(const net::AuthChallengeInfo& auth_info,
+              content::WebContents* web_contents,
+              content::LoginDelegate::LoginAuthRequiredCallback callback)
+      : LoginHandler(auth_info, web_contents, std::move(callback)) {}
+  ~LoginPrompt() override { CloseDialog(); }
+
+ private:
+  // Without the method the request is cancelled and the page shows the
+  // server's response.
+  bool BuildViewImpl(const std::u16string& authority,
+                     const std::u16string& explanation,
+                     LoginModelData* login_model_data) override {
+    ECWebContents* owner = [ECWebContents fromContents:web_contents()];
+    if (![owner.delegate respondsToSelector:@selector
+                         (webContents:requestsCredentialForHost:
+                               completionHandler:)]) {
+      return false;
+    }
+    owner_ = owner;
+    base::WeakPtr<LoginHandler> weak = GetWeakPtr();
+    [owner_.delegate webContents:owner_
+        requestsCredentialForHost:base::SysUTF8ToNSString(
+                                      auth_info().challenger.host())
+                completionHandler:^(NSString* user, NSString* password) {
+                  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                      FROM_HERE,
+                      base::BindOnce(&LoginPrompt::Answer, weak,
+                                     user ? std::optional<std::u16string>(
+                                                base::SysNSStringToUTF16(user))
+                                          : std::nullopt,
+                                     base::SysNSStringToUTF16(password)));
+                }];
+    return true;
+  }
+
+  void CloseDialog() override {
+    if ([owner_.delegate respondsToSelector:@selector
+                         (webContentsDidDismissCredentialRequest:)]) {
+      [owner_.delegate webContentsDidDismissCredentialRequest:owner_];
+    }
+    owner_ = nil;
+  }
+
+  static void Answer(base::WeakPtr<LoginHandler> handler,
+                     std::optional<std::u16string> user,
+                     const std::u16string& password) {
+    if (!handler) {
+      return;
+    }
+    user ? handler->SetAuth(*user, password)
+         : handler->CancelAuth(/*notify_others=*/true);
+  }
+
+  __weak ECWebContents* owner_;
+};
+
+// Chrome's app-modal dialogs, which pages outside tabs (an extension's) use
+// for every dialog. A web contents the bridge wrapped asks its delegate; any
+// other gets Chrome's own dialog, as before.
 class AppModalDialog : public javascript_dialogs::AppModalDialogView {
  public:
   explicit AppModalDialog(
@@ -1197,6 +1297,9 @@ void OfferToSaveCard(
 // A page in the context's hidden window until the shell puts it in one of
 // its windows.
 - (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
+  if (!context.hiddenWindow.browser) {
+    return nil;
+  }
   std::unique_ptr<content::WebContents> contents =
       content::WebContents::Create(
           content::WebContents::CreateParams(context.profile));
@@ -1876,6 +1979,10 @@ void OfferToSaveCard(
   [ECWindow deleteContents:contents];
 }
 
+- (void)contentsWillBeDestroyed {
+  [self detach];
+}
+
 - (void)keepContents:(std::unique_ptr<content::WebContents>)contents {
   _keptContents = std::move(contents);
 }
@@ -2146,6 +2253,17 @@ void OfferToSaveCard(
 }
 
 @end
+
+void SetUpLoginPrompts() {
+  LoginHandler::SetFactory(base::BindRepeating(
+      [](const net::AuthChallengeInfo& auth_info,
+         content::WebContents* web_contents,
+         content::LoginDelegate::LoginAuthRequiredCallback callback)
+          -> std::unique_ptr<LoginHandler> {
+        return std::make_unique<LoginPrompt>(auth_info, web_contents,
+                                             std::move(callback));
+      }));
+}
 
 void SetUpJavaScriptDialogs() {
   tabs::TabFeatures::SetJavaScriptDialogDelegateFactory(base::BindRepeating(

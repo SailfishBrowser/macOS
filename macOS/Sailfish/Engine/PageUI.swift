@@ -92,6 +92,69 @@ extension Engine {
     dialogs[tab] = nil
   }
 
+  // A Chromium page's HTTP Basic or Digest challenge, in the sheet a WebKit page's uses, asked once its page is shown
+  // if it is still the tab's request then.
+  @objc(webContents:requestsCredentialForHost:completionHandler:)
+  func webContents(
+    _ contents: ECWebContents, requestsCredentialForHost host: String,
+    completionHandler: @escaping (String?, String?) -> Void
+  ) {
+    guard let tab = tab(of: contents) else { return completionHandler(nil, nil) }
+    let request = UUID()
+    credentialRequests[tab] = request
+    askCredential(request, of: contents, tab: tab, host: host, completionHandler)
+  }
+
+  private func askCredential(
+    _ request: UUID, of contents: ECWebContents, tab: UUID, host: String,
+    _ completionHandler: @escaping (String?, String?) -> Void
+  ) {
+    if defers(contents, { self.askCredential(request, of: contents, tab: tab, host: host, completionHandler) }) {
+      return
+    }
+    guard self.tab(of: contents) == tab, credentialRequests[tab] == request else { return }
+    askCredential(for: tab, host: host) { completionHandler($0?.user, $0?.password) }
+  }
+
+  // The engine withdrew the challenge (the page went away, or another tab answered it): a request still waiting for
+  // its page is dropped, and its sheet, waiting or shown, goes away.
+  func webContentsDidDismissCredentialRequest(_ contents: ECWebContents) {
+    guard let tab = tab(of: contents) else { return }
+    credentialRequests[tab] = nil
+    guard let sheet = credentialSheets.removeValue(forKey: tab) else { return }
+    sheet.sheetParent?.endSheet(sheet, returnCode: .abort)
+  }
+
+  // A name and password for `host`, nil when cancelled.
+  func askCredential(
+    for tab: UUID, host: String, completion: @escaping ((user: String, password: String)?) -> Void
+  ) {
+    let name = NSTextField(frame: NSRect(x: 0, y: 30, width: 240, height: 22))
+    name.placeholderString = "Name"
+    let password = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
+    password.placeholderString = "Password"
+    let fields = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 52))
+    fields.addSubview(name)
+    fields.addSubview(password)
+    let alert = NSAlert()
+    alert.messageText = "Log in to \(host)"
+    alert.accessoryView = fields
+    alert.addButton(withTitle: "Log In")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = name
+    credentialSheets[tab] = alert.window
+    present(alert.window, for: tab, { [weak self] window, done in
+      // A sheet that waited for its tab is shown only while it is still the tab's.
+      guard self?.credentialSheets[tab] === alert.window else { return done(.abort) }
+      alert.beginSheetModal(for: window, completionHandler: done)
+    }) { [weak self] response in
+      if self?.credentialSheets[tab] === alert.window {
+        self?.credentialSheets[tab] = nil
+      }
+      completion(response == .alertFirstButtonReturn ? (name.stringValue, password.stringValue) : nil)
+    }
+  }
+
   // Shows `sheet` on the tab's window once the tab is on screen; a closed tab is answered with `.abort`.
   func present(
     _ sheet: NSWindow, for tab: UUID,

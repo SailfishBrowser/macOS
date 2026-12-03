@@ -125,7 +125,7 @@ final class Host: NSObject, ECWebContentsDelegate, ECDownloadDelegate, NSWindowD
 
   @discardableResult
   func open(_ url: URL, in context: ECBrowserContext, incognito: Bool) -> Tab {
-    let contents = ECWebContents(browserContext: context)
+    let contents = ECWebContents(browserContext: context)!
     contents.delegate = self
     let window = NSWindow(
       contentRect: NSRect(x: 100 + 60 * tabs.count, y: 100, width: 1000, height: 700),
@@ -382,7 +382,7 @@ final class ExtensionsHost: NSObject, ECWebContentsDelegate, ECWindowDelegate, E
 
   func window(_ window: ECWindow, openTabWith url: URL, active: Bool) -> ECWebContents? {
     print("open tab \(url) active=\(active)")
-    let contents = ECWebContents(browserContext: context)
+    guard let contents = ECWebContents(browserContext: context) else { return nil }
     contents.delegate = self
     window.tabs = window.tabs + [contents]
     contents.loadURL(url)
@@ -461,7 +461,7 @@ final class AutocompleteHost: NSObject, ECWebContentsDelegate, ECAutocompleteDel
     NSApp.mainMenu = NSMenu()
     ECBrowserContext.load(withPath: profilePath) { context in
       self.context = context!
-      self.contents = ECWebContents(browserContext: context!)
+      self.contents = ECWebContents(browserContext: context!)!
       self.contents.delegate = self
       self.autocomplete = ECAutocomplete(browserContext: context!)
       self.autocomplete.delegate = self

@@ -151,6 +151,8 @@ struct AppFeature {
     case restoreBackup(Snapshot)
     // The window's frame comes along when the window closed, so ⇧⌘T puts the Little Sailfish back where it was.
     case littleSailfishClosed(LittleSailfishFeature.State.ID, frame: CGRect? = nil)
+    // A page Chrome made from a Little Sailfish's page, such as a script's popup, opens in a Little Sailfish of its own.
+    case adoptInLittleSailfish(Tab.ID, URL, profile: Profile.ID)
     case littleSailfishes(IdentifiedActionOf<LittleSailfishFeature>)
     case loaded(Result<Snapshot?, any Error>)
     case newIncognitoWindow
@@ -520,6 +522,11 @@ struct AppFeature {
       case .newIncognitoWindow:
         state.windows.append(incognitoWindow(state.windows.last { !$0.isIncognito }?.spaces.selected.profileID ?? uuid()))
         return .none
+
+      case let .adoptInLittleSailfish(tab, url, profile):
+        let id = uuid()
+        state.littleSailfishes.append(LittleSailfishFeature.State(id: id, profileID: profile))
+        return .send(.littleSailfishes(.element(id: id, action: .adopt(tab, url))))
 
       case let .littleSailfishClosed(id, frame):
         guard let littleSailfish = state.littleSailfishes.remove(id: id), let tab = littleSailfish.tab else { return .none }

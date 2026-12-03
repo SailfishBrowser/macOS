@@ -12,9 +12,12 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #import "chrome/browser/app_controller_mac.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #import "engine_core/ec_browser_context_private.h"
 #import "engine_core/ec_web_contents_private.h"
 #import "engine_core/ec_window_features.h"
@@ -106,6 +109,11 @@ NSMenu* g_dock_menu;
               usingBlock:^(NSNotification*) {
                 SetUpExtensions();
                 SetUpJavaScriptDialogs();
+                SetUpLoginPrompts();
+                // Every shell window is a browser, so ⌘Q would show Chrome's
+                // hold-to-quit panel; the shell asks before quitting itself.
+                g_browser_process->local_state()->SetBoolean(
+                    prefs::kConfirmToQuitEnabled, false);
                 ObserveChromeOpenedWindows();
                 // Quitting closes no page's browser through Chrome, which
                 // would run their unload handlers; the pages stay until the
@@ -152,6 +160,9 @@ NSMenu* g_dock_menu;
   strings.push_back("--disable-blink-features=" +
                     base::JoinString(disabled_blink_features, ","));
   strings.push_back("--no-startup-window");
+  // A page's window.print() would open print preview, a web-modal dialog
+  // EngineCore's windows cannot host, so it opens the macOS print panel.
+  strings.push_back("--disable-print-preview");
   strings.push_back("--no-first-run");
   strings.push_back("--no-default-browser-check");
   // Non-official builds turn on the experiments in

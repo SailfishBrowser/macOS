@@ -26,10 +26,11 @@ class EngineBrowserWindow : public BrowserWindow,
                             public ExclusiveAccessContext {
  public:
   // Binds the window the next CreateBrowserWindow() makes to `owner`, which is
-  // a context's hidden window when `hidden`.
+  // a context's hidden window when `hidden`. Extensions see it when
+  // `visible_to_extensions`.
   class ScopedOwner {
    public:
-    ScopedOwner(ECWindow* owner, bool hidden);
+    ScopedOwner(ECWindow* owner, bool hidden, bool visible_to_extensions);
     ~ScopedOwner();
   };
 
@@ -217,6 +218,7 @@ class EngineBrowserWindow : public BrowserWindow,
   EngineBrowserWindow(BrowserWindowInterface* browser,
                       ECWindow* owner,
                       bool hidden,
+                      bool visible_to_extensions,
                       bool chrome_opened);
   ~EngineBrowserWindow() override;
 
@@ -228,6 +230,7 @@ class EngineBrowserWindow : public BrowserWindow,
   const raw_ptr<BrowserWindowInterface> browser_;
   __weak ECWindow* owner_;
   const bool hidden_;
+  const bool visible_to_extensions_;
   const bool chrome_opened_;
   bool focused_ = false;
   bool closing_ = false;

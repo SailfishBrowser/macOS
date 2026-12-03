@@ -1,0 +1,437 @@
+From: jt914 <josephtso914@gmail.com>
+Subject: [PATCH] Show no Views dialog or bubble in a window without a dialog host
+
+Every tab of an EngineCore window sits in a Browser, so Chrome features that
+stopped at "this tab has no browser" now go on to Views UI. EngineCore's
+windows give their tabs no host for web-modal dialogs and have no Views to
+anchor a bubble in, so a web-modal dialog failed its host check and a bubble
+dereferenced a null BrowserView, and the browser crashed. Each page-reachable
+feature now treats a window without a dialog host as one that cannot show
+its UI and ends the request the way it ends one it cannot show:
+
+- Payment Request and Secure Payment Confirmation: show() rejects, as for a
+  window that is not active.
+- WebUSB, WebHID, Web Serial and Web Bluetooth device choosers: no chooser,
+  so the request rejects with NotFoundError.
+- Web Bluetooth pairing: cancelled.
+- The lookalike-domain safety tip and the suspicious-site bubble: not shown.
+- File System Access permission and restore prompts: dismissed; the
+  restricted-directory and dangerous-file dialogs: aborted.
+- The saved-password account chooser and auto sign-in prompt: the request
+  resolves with no credential; the password leak warning: not shown.
+- The client certificate selector: the request continues without one.
+- The FedCM account chooser: the request fails as on a DevTools window.
+- Digital credentials: the request and its safety interstitial end with an
+  error.
+- Web app install dialogs (beforeinstallprompt, navigator.install): the
+  install is declined; the "not supported" dialog an incognito page's
+  navigator.install() reaches first: the request is refused.
+
+Chrome's own windows always have a dialog host, so nothing changes for them.
+---
+diff --git a/chrome/browser/bluetooth/chrome_bluetooth_delegate_impl_client.cc b/chrome/browser/bluetooth/chrome_bluetooth_delegate_impl_client.cc
+--- a/chrome/browser/bluetooth/chrome_bluetooth_delegate_impl_client.cc
++++ b/chrome/browser/bluetooth/chrome_bluetooth_delegate_impl_client.cc
+@@ -12,7 +12,9 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/bluetooth/bluetooth_dialogs.h"
+ #include "chrome/browser/ui/bluetooth/chrome_bluetooth_chooser_controller.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ 
+@@ -83,6 +85,17 @@ void ChromeBluetoothDelegateImplClient::ShowBluetoothDevicePairDialog(
+     content::BluetoothDelegate::PairingKind pairing_kind,
+     const std::optional<std::u16string>& pin) {
+ #if PAIR_BLUETOOTH_ON_DEMAND()
++  // Both pairing dialogs are web-modal, and a window that gives its tabs no
++  // host for them (EngineCore's) cannot show them, so pairing is cancelled.
++  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(
++      content::WebContents::FromRenderFrameHost(frame));
++  if (!tab || !tab->GetBrowserWindowInterface() ||
++      !tab->GetBrowserWindowInterface()->GetWebContentsModalDialogHostForTab(
++          tab)) {
++    std::move(callback).Run(content::BluetoothDelegate::PairPromptResult(
++        content::BluetoothDelegate::PairPromptStatus::kCancelled));
++    return;
++  }
+   switch (pairing_kind) {
+     case content::BluetoothDelegate::PairingKind::kProvidePin:
+       ShowBluetoothDeviceCredentialsDialog(
+diff --git a/chrome/browser/digital_credentials/digital_identity_provider_desktop.cc b/chrome/browser/digital_credentials/digital_identity_provider_desktop.cc
+--- a/chrome/browser/digital_credentials/digital_identity_provider_desktop.cc
++++ b/chrome/browser/digital_credentials/digital_identity_provider_desktop.cc
+@@ -8,7 +8,10 @@
+ #include <variant>
+ 
+ #include "base/containers/span.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/values.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/digital_credentials/digital_identity_low_risk_origins.h"
+@@ -22,6 +25,8 @@
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "components/qr_code_generator/bitmap_generator.h"
+ #include "components/url_formatter/elide_url.h"
++#include "components/web_modal/web_contents_modal_dialog_manager.h"
++#include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
+ #include "content/public/browser/cross_device_request_info.h"
+ #include "content/public/browser/digital_credentials_cross_device.h"
+ #include "content/public/browser/digital_identity_provider.h"
+@@ -104,6 +109,19 @@ CrossDeviceRequestTypeToCredentialRequestType(
+   }
+ }
+ 
++// Whether the tab's window gives it a host for Chrome's web-modal dialogs,
++// which EngineCore's windows do not.
++bool HasDialogHost(content::WebContents* web_contents) {
++  content::WebContents* top_level_web_contents =
++      constrained_window::GetTopLevelWebContents(web_contents);
++  web_modal::WebContentsModalDialogManager* manager =
++      web_modal::WebContentsModalDialogManager::FromWebContents(
++          top_level_web_contents);
++  return manager && manager->delegate() &&
++         manager->delegate()->GetWebContentsModalDialogHost(
++             top_level_web_contents);
++}
++
+ }  // anonymous namespace
+ 
+ DigitalIdentityProviderDesktop::DigitalIdentityProviderDesktop() = default;
+@@ -121,6 +139,12 @@ DigitalIdentityProviderDesktop::ShowDigitalIdentityInterstitial(
+     const url::Origin& origin,
+     content::DigitalIdentityInterstitialType interstitial_type,
+     DigitalIdentityInterstitialCallback callback) {
++  if (!HasDialogHost(&web_contents)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback),
++                                  RequestStatusForMetrics::kErrorUserDeclined));
++    return base::DoNothing();
++  }
+   auto controller =
+       std::make_unique<DigitalIdentitySafetyInterstitialControllerDesktop>();
+   // Callback takes ownership of |controller|.
+@@ -155,6 +179,14 @@ void DigitalIdentityProviderDesktop::Transact(
+   web_contents_ = web_contents->GetWeakPtr();
+   rp_origin_ = rp_origin;
+   callback_ = std::move(callback);
++  if (!HasDialogHost(web_contents)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&DigitalIdentityProviderDesktop::EndRequestWithError,
++                       weak_ptr_factory_.GetWeakPtr(),
++                       RequestStatusForMetrics::kErrorOther));
++    return;
++  }
+ 
+   RequestInfo request_info{request_type, rp_origin, request.ToValue()};
+ 
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -207,6 +207,16 @@ const char kTimestampKey[] = "timestamp";
+ constexpr char kDefaultNotAllowedMessage[] =
+     "Showing a file picker is not allowed.";
+ 
++// Whether the tab's window gives it a host for Chrome's web-modal dialogs,
++// which EngineCore's windows do not.
++bool HasDialogHost(content::WebContents* web_contents) {
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  return tab && tab->GetBrowserWindowInterface() &&
++         tab->GetBrowserWindowInterface()->GetWebContentsModalDialogHostForTab(
++             tab);
++}
++
+ void ShowFileSystemAccessRestrictedDirectoryDialogOnUIThread(
+     content::GlobalRenderFrameHostId frame_id,
+     const url::Origin& origin,
+@@ -226,8 +236,9 @@ void ShowFileSystemAccessRestrictedDirectoryDialogOnUIThread(
+ 
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(rfh);
+-  if (!web_contents) {
+-    // Requested from a worker, or a no longer existing tab.
++  if (!web_contents || !HasDialogHost(web_contents)) {
++    // Requested from a worker, or a no longer existing tab, or a tab whose
++    // window cannot show the dialog.
+     std::move(callback).Run(
+         ChromeFileSystemAccessPermissionContext::SensitiveEntryResult::kAbort);
+     return;
+@@ -256,8 +267,9 @@ void ShowFileSystemAccessDangerousFileDialogOnUIThread(
+ 
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(rfh);
+-  if (!web_contents) {
+-    // Requested from a worker, or a no longer existing tab.
++  if (!web_contents || !HasDialogHost(web_contents)) {
++    // Requested from a worker, or a no longer existing tab, or a tab whose
++    // window cannot show the dialog.
+     std::move(callback).Run(
+         ChromeFileSystemAccessPermissionContext::SensitiveEntryResult::kAbort);
+     return;
+diff --git a/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc b/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc
+--- a/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc
++++ b/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/file_system_access/file_system_access_dialogs.h"
+ #include "chrome/browser/ui/file_system_access/file_system_access_permission_dialog.h"
+ #include "components/permissions/permission_util.h"
+@@ -195,6 +196,18 @@ void FileSystemAccessPermissionRequestManager::DequeueAndShowRequest() {
+     return;
+   }
+ 
++  // Both prompts are Views UI that a window giving its tabs no host for
++  // Chrome's web-modal dialogs (EngineCore's) cannot show, so the request is
++  // dismissed.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents());
++  if (!tab || !tab->GetBrowserWindowInterface() ||
++      !tab->GetBrowserWindowInterface()->GetWebContentsModalDialogHostForTab(
++          tab)) {
++    OnPermissionDialogResult(permissions::PermissionAction::DISMISSED);
++    return;
++  }
++
+   switch (current_request_->data.request_type) {
+     case RequestType::kNewPermission:
+       ShowFileSystemAccessPermissionDialog(
+diff --git a/chrome/browser/payments/chrome_payment_request_delegate.cc b/chrome/browser/payments/chrome_payment_request_delegate.cc
+--- a/chrome/browser/payments/chrome_payment_request_delegate.cc
++++ b/chrome/browser/payments/chrome_payment_request_delegate.cc
+@@ -38,6 +38,7 @@
+ #include "components/payments/core/payment_prefs.h"
+ #include "components/payments/core/web_payments_web_data_service.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/webauthn/content/browser/internal_authenticator_impl.h"
+ #include "components/webdata_services/web_data_service_wrapper_factory.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -182,10 +183,15 @@ bool ChromePaymentRequestDelegate::IsBrowserWindowActive() const {
+   if (!FrameSupportsPayments(rfh))
+     return false;
+ 
++  content::WebContents* contents =
++      content::WebContents::FromRenderFrameHost(rfh);
+   BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-          content::WebContents::FromRenderFrameHost(rfh));
+-  return browser && browser->GetWindow() && browser->GetWindow()->IsActive();
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(contents);
++  // The payment sheet is a web-modal dialog, and a window that gives its tabs
++  // no host for one (EngineCore's) cannot show it.
++  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
++  return browser && browser->GetWindow() && browser->GetWindow()->IsActive() &&
++         tab && browser->GetWebContentsModalDialogHostForTab(tab);
+ }
+ 
+ content::RenderFrameHost* ChromePaymentRequestDelegate::GetRenderFrameHost()
+diff --git a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
+--- a/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
++++ b/chrome/browser/ui/passwords/manage_passwords_ui_controller.cc
+@@ -1377,8 +1377,14 @@ ManagePasswordsUIController::CreateCredentialLeakPrompt(
+ }
+ 
+ bool ManagePasswordsUIController::HasBrowserWindow() const {
+-  return GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-             web_contents()) != nullptr;
++  // The account chooser is a web-modal dialog, and a window that gives its
++  // tabs no host for one (EngineCore's) cannot show it.
++  BrowserWindowInterface* browser =
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
++          web_contents());
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents());
++  return browser && tab && browser->GetWebContentsModalDialogHostForTab(tab);
+ }
+ 
+ std::unique_ptr<MovePasswordToAccountStoreHelper>
+diff --git a/chrome/browser/ui/views/certificate_selector.cc b/chrome/browser/ui/views/certificate_selector.cc
+--- a/chrome/browser/ui/views/certificate_selector.cc
++++ b/chrome/browser/ui/views/certificate_selector.cc
+@@ -31,6 +31,7 @@
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
++#include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/base_window.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -212,10 +213,16 @@ bool CertificateSelector::CanShow(content::WebContents* web_contents) {
+     return true;
+   }
+ 
++  // A window that gives its tabs no host for Chrome's web-modal dialogs
++  // (EngineCore's) cannot show the selector.
+   content::WebContents* top_level_web_contents =
+       constrained_window::GetTopLevelWebContents(web_contents);
+-  return web_modal::WebContentsModalDialogManager::FromWebContents(
+-             top_level_web_contents) != nullptr;
++  web_modal::WebContentsModalDialogManager* manager =
++      web_modal::WebContentsModalDialogManager::FromWebContents(
++          top_level_web_contents);
++  return manager && manager->delegate() &&
++         manager->delegate()->GetWebContentsModalDialogHost(
++             top_level_web_contents);
+ }
+ 
+ void CertificateSelector::Show() {
+diff --git a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+--- a/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/safety_tip_page_info_bubble_view.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/grit/theme_resources.h"
+ #include "components/security_state/core/security_state.h"
+ #include "components/strings/grit/components_strings.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
+@@ -223,7 +224,11 @@ void ShowSafetyTipDialog(
+     base::OnceCallback<void(SafetyTipInteraction)> close_callback) {
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+-  if (!browser) {
++  // A window that gives its tabs no host for Chrome's web-modal dialogs
++  // (EngineCore's) has no Views to anchor the bubble in either.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (!browser || !tab || !browser->GetWebContentsModalDialogHostForTab(tab)) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc b/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
+--- a/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/suspicious_site_bubble_view.cc
+@@ -324,7 +324,11 @@ void SuspiciousSiteBubbleView::OpenHelpCenter() {
+ 
+ void ShowSuspiciousSiteBubble(BrowserWindowInterface* browser,
+                               content::WebContents* web_contents) {
+-  if (!browser) {
++  // A window that gives its tabs no host for Chrome's web-modal dialogs
++  // (EngineCore's) has no Views to anchor the bubble in either.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (!browser || !tab || !browser->GetWebContentsModalDialogHostForTab(tab)) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc b/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
+--- a/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
++++ b/chrome/browser/ui/views/passwords/credential_leak_dialog_view.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/passwords/credential_leak_dialog_controller.h"
+ #include "chrome/browser/ui/passwords/password_dialog_prompts.h"
+ #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
+@@ -75,7 +76,12 @@ void CredentialLeakPromptImpl::ShowCredentialLeakPrompt() {
+   auto* tab_interface = tabs::TabInterface::GetFromContents(
+       credential_leak_dialog_view_->web_contents());
+   CHECK(tab_interface);
+-  if (!tab_interface->CanShowModalUI()) {
++  // A window that gives its tabs no host for Chrome's web-modal dialogs
++  // (EngineCore's) cannot show the warning.
++  if (!tab_interface->CanShowModalUI() ||
++      !tab_interface->GetBrowserWindowInterface() ||
++      !tab_interface->GetBrowserWindowInterface()
++           ->GetWebContentsModalDialogHostForTab(tab_interface)) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+--- a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
++++ b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+@@ -287,6 +287,12 @@ std::optional<ChooserDialogHost> DropFullscreenForChooserDialog(
+       browser->GetActiveTabInterface()->GetContents() != contents) {
+     return std::nullopt;
+   }
++  // A window that gives its tabs no host for Chrome's web-modal dialogs
++  // (EngineCore's) has no Views to anchor the chooser in either.
++  if (!browser->GetWebContentsModalDialogHostForTab(
++          browser->GetActiveTabInterface())) {
++    return std::nullopt;
++  }
+ 
+   std::optional<base::ScopedClosureRunner> fullscreen_blocker =
+       contents->ForSecurityDropFullscreen(display::kInvalidDisplayId);
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+--- a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/web_applications/web_app_ui_manager.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/constrained_window/constrained_window_views.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -74,7 +75,11 @@ void ShowInstallNotSupportedDialog(content::WebContents* web_contents,
+                                    base::OnceClosure callback) {
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+-  if (!browser) {
++  // The dialog is web-modal, and a window that gives its tabs no host for one
++  // (EngineCore's) cannot show it, so the request is refused.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (!browser || !tab || !browser->GetWebContentsModalDialogHostForTab(tab)) {
+     std::move(callback).Run();
+     return;
+   }
+diff --git a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
+--- a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
++++ b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
+@@ -44,6 +44,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/grit/browser_resources.h"
+ #include "components/feature_engagement/public/feature_constants.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/webapps/browser/banners/app_banner_manager.h"
+ #include "components/webapps/browser/banners/web_app_banner_data.h"
+ #include "components/webapps/browser/features.h"
+@@ -152,6 +153,17 @@ void OnWebAppInstallShowInstallDialog(
+     std::unique_ptr<WebAppInstallInfo> web_app_info,
+     WebAppInstallationAcceptanceCallback web_app_acceptance_callback) {
+   CHECK(web_app_info, base::NotFatalUntil::M162);
++  // Every install dialog is web-modal, and a window that gives its tabs no
++  // host for one (EngineCore's) cannot show it, so the install is declined.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(initiator_web_contents);
++  if (!tab || !tab->GetBrowserWindowInterface() ||
++      !tab->GetBrowserWindowInterface()->GetWebContentsModalDialogHostForTab(
++          tab)) {
++    std::move(web_app_acceptance_callback)
++        .Run(/*user_accepted=*/false, nullptr, base::DoNothing());
++    return;
++  }
+   InstallOsType os_type = InstallOsType::kOther;
+ #if BUILDFLAG(IS_CHROMEOS)
+   os_type = InstallOsType::kCros;
+diff --git a/chrome/browser/ui/webid/identity_dialog_controller.cc b/chrome/browser/ui/webid/identity_dialog_controller.cc
+--- a/chrome/browser/ui/webid/identity_dialog_controller.cc
++++ b/chrome/browser/ui/webid/identity_dialog_controller.cc
+@@ -816,6 +816,12 @@ bool IdentityDialogController::TrySetAccountView() {
+                   BrowserWindowInterface::Type::TYPE_DEVTOOLS) {
+     return false;
+   }
++  // The account chooser is Views UI, which a window that gives its tabs no
++  // host for Chrome's web-modal dialogs (EngineCore's) cannot show.
++  if (!tab->GetBrowserWindowInterface()->GetWebContentsModalDialogHostForTab(
++          tab)) {
++    return false;
++  }
+   account_view_ = std::make_unique<webid::FedCmAccountSelectionView>(this, tab);
+ #endif
+   account_view_->SetCanShowUi(ShouldShowFedCmUi());
