@@ -2,6 +2,13 @@ import AppKit
 import ComposableArchitecture
 @preconcurrency import EngineCore
 
+// What a window of Engine.windows holds the tabs of.
+enum WindowKey: Hashable {
+  case space(UUID)
+  case littleSailfish(UUID)
+  case peek(tab: UUID)
+}
+
 @MainActor @Observable
 final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   static let shared = Engine()
@@ -65,8 +72,8 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   @ObservationIgnored var downloadProfiles: [ECBrowserContext: UUID] = [:]
   // Set when quitting closes every page.
   @ObservationIgnored var isClosed = false
-  // Each space as a window to its context's extensions (chrome.windows), by space.
-  @ObservationIgnored var windows: [UUID: ECWindow] = [:]
+  // The windows of each context's tabs: a space's (its window to extensions), a Little Sailfish's and a Peek's.
+  @ObservationIgnored var windows: [WindowKey: ECWindow] = [:]
   // Each tab's last reported page; Chromium reports several times per load, mostly without change.
   @ObservationIgnored var lastPages: [UUID: WebPage] = [:]
   @ObservationIgnored weak var windowDelegate: (any ECWindowDelegate)?
@@ -173,13 +180,13 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
       }
     }
     let contents = shown.compactMap { self.contents($0.id) }
-    if windows[space.id] == nil, !contents.isEmpty,
+    if windows[.space(space.id)] == nil, !contents.isEmpty,
       let window = ECWindow(browserContext: loadedContext(space.profileID, space.isIncognito))
     {
       window.delegate = windowDelegate
-      windows[space.id] = window
+      windows[.space(space.id)] = window
     }
-    guard let window = windows[space.id] else { return }
+    guard let window = windows[.space(space.id)] else { return }
     window.tabs = contents
     window.activeTab = shown.first { $0.id == space.selectedTabID }.flatMap { self.contents($0.id) }
     if window.isFocused != focused {
@@ -191,16 +198,16 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   // its tab had none, and the viewer left the page blank. While it shows a WebKit page the window has no tab, as a
   // space's window leaves such a tab out.
   func syncLittleWindow(_ id: UUID, profile: UUID, tab: UUID) {
-    syncPageWindow(id, loadedContext(profile, false), tab: tab)
+    syncPageWindow(.littleSailfish(id), loadedContext(profile, false), tab: tab)
   }
 
   // A Peek's page as a window of its own while the Peek is open, as Chrome lets only a window's active tab go full
-  // screen or lock the pointer. The window's id is the page's.
+  // screen or lock the pointer.
   func syncPeekWindow(_ tab: UUID, profile: UUID, incognito: Bool) {
-    syncPageWindow(tab, loadedContext(profile, incognito), tab: tab)
+    syncPageWindow(.peek(tab: tab), loadedContext(profile, incognito), tab: tab)
   }
 
-  private func syncPageWindow(_ id: UUID, _ context: ECBrowserContext, tab: UUID) {
+  private func syncPageWindow(_ id: WindowKey, _ context: ECBrowserContext, tab: UUID) {
     guard let contents = self.contents(tab) else {
       windows[id]?.tabs = []
       return
@@ -217,10 +224,10 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
     }
   }
 
-  func closeWindows(except spaces: Set<UUID>) {
-    for (space, window) in windows where !spaces.contains(space) {
+  func closeWindows(except kept: Set<WindowKey>) {
+    for (key, window) in windows where !kept.contains(key) {
       window.close()
-      windows[space] = nil
+      windows[key] = nil
     }
   }
 

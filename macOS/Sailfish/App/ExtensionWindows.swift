@@ -49,6 +49,7 @@ struct ExtensionWindowKey: Equatable {
 extension Shell: @preconcurrency ECWindowDelegate {
   func syncExtensionWindows() {
     var spaces = Set<UUID>()
+    var kept = Set<WindowKey>()
     var owned: [Tab.ID: Space.ID] = [:]
     let all = store.windows.flatMap(\.spaces.spaces)
     for space in store.windows.map(\.spaces.selected) + all {
@@ -68,20 +69,15 @@ extension Shell: @preconcurrency ECWindowDelegate {
       }
     }
     extensionWindowKeys = extensionWindowKeys.filter { spaces.contains($0.key) }
-    for little in store.littleSailfishes {
-      spaces.insert(little.id)
-    }
+    kept.formUnion(spaces.map { .space($0) })
+    kept.formUnion(store.littleSailfishes.map { .littleSailfish($0.id) })
     // A Peek's window (Engine.syncPeekWindow) closes with the Peek.
-    for window in store.windows {
-      if let peek = window.peek {
-        spaces.insert(peek.tab.id)
-      }
-    }
-    Engine.shared.closeWindows(except: spaces)
+    kept.formUnion(store.windows.compactMap { $0.peek.map { .peek(tab: $0.tab.id) } })
+    Engine.shared.closeWindows(except: kept)
   }
 
   func window(_ window: ECWindow, openTabWith url: URL, active: Bool) -> ECWebContents? {
-    guard let id = Engine.shared.windows.first(where: { $0.value === window })?.key,
+    guard case let .space(id)? = Engine.shared.windows.first(where: { $0.value === window })?.key,
       let owner = store.windows.first(where: { $0.spaces.spaces[id: id] != nil }),
       let space = owner.spaces.spaces[id: id]
     else { return nil }
@@ -98,12 +94,19 @@ extension Shell: @preconcurrency ECWindowDelegate {
   // frontmost window's selected space when that has the page's profile, else the first space that has it.
   func window(_ window: ECWindow, didAddTab contents: ECWebContents, at index: Int, active: Bool) {
     guard let owner = Engine.shared.owner(of: contents.browserContext) else { return contents.close() }
-    let spaceID = Engine.shared.windows.first(where: { $0.value === window })?.key
-    if let spaceID, store.littleSailfishes[id: spaceID] != nil {
+    let spaceID: UUID?
+    switch Engine.shared.windows.first(where: { $0.value === window })?.key {
+    case let .space(id)?:
+      spaceID = id
+    case .littleSailfish?:
       let tab = UUID()
       Engine.shared.adoptContents(contents, tab, owner.profile, owner.incognito)
       store.send(.adoptInLittleSailfish(tab, contents.url ?? URL(string: "about:blank")!, profile: owner.profile))
       return
+    case .peek?:
+      return contents.close()
+    case nil:
+      spaceID = nil
     }
     let front = store.toastWindowID.flatMap { store.windows[id: $0] }
     let target = ([front].compactMap { $0 } + store.windows).lazy.compactMap { window -> (UUID, UUID)? in
