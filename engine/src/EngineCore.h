@@ -866,7 +866,9 @@ EC_EXPORT
 // window is the focused one, else the one focused last.
 @property(nonatomic, getter=isFocused) BOOL focused;
 // Moves the tabs to no window and closes the browser, running no unload
-// handlers. A window released without close closes itself.
+// handlers; called from inside a window delegate callback, the tabs move and
+// the browser closes on a later task. A window released without close closes
+// itself.
 - (void)close;
 @end
 

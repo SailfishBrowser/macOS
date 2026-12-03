@@ -282,6 +282,45 @@ bool StripIsNotifying() {
   return g_notifying > 0;
 }
 
+namespace {
+
+// Moves a closing window's tabs to its context's hidden window (`hidden`, null
+// for the hidden window itself or once the context closed), keeps them or
+// deletes them, then destroys the browser, running no unload handler.
+void CloseBrowser(base::WeakPtr<BrowserWindowInterface> browser,
+                  base::WeakPtr<BrowserWindowInterface> hidden,
+                  bool keeping_pages) {
+  if (!browser) {
+    return;
+  }
+  TabStripModel* strip = browser->GetTabStripModel();
+  {
+    base::AutoReset<bool> changing(&g_bridge_changing, true);
+    while (!strip->empty()) {
+      if (hidden) {
+        TabStripModel* to = hidden->GetTabStripModel();
+        to->InsertDetachedTabAt(to->count(),
+                                strip->DetachTabAtForInsertion(0),
+                                AddTabTypes::ADD_NONE);
+      } else if (keeping_pages) {
+        content::WebContents* contents = strip->GetWebContentsAt(0);
+        [[ECWebContents fromContents:contents]
+            keepContents:strip->DetachWebContentsAtForInsertion(0)];
+      } else {
+        [[ECWebContents fromContents:strip->GetWebContentsAt(0)]
+            tabWillBeDeleted];
+        strip->DetachAndDeleteWebContentsAt(0);
+      }
+    }
+  }
+  UnloadController* unload = UnloadController::From(browser.get());
+  unload->set_force_skip_warning_user_on_close(true);
+  unload->OnWindowClosing();
+  BrowserManagerService::SynchronouslyDestroyBrowser(browser.get());
+}
+
+}  // namespace
+
 void RegisterWindowFunctions() {
   ExtensionFunctionRegistry& registry = ExtensionFunctionRegistry::GetInstance();
   registry.RegisterFunction<EngineTabsCreateFunction>();
@@ -642,6 +681,9 @@ void RegisterWindowFunctions() {
   [self closeKeepingPages:NO];
 }
 
+// The window stops being the shell's at once; its tabs move and its browser
+// goes now or, while a strip tells its observers of a change (the shell may
+// close a window from inside its own strip's notification), on a later task.
 - (void)closeKeepingPages:(BOOL)keepingPages {
   BrowserWindowInterface* browser = self.browser;
   _closing = YES;
@@ -649,35 +691,21 @@ void RegisterWindowFunctions() {
   if (!browser) {
     return;
   }
-  TabStripModel* strip = browser->GetTabStripModel();
-  strip->RemoveObserver(_observer.get());
+  browser->GetTabStripModel()->RemoveObserver(_observer.get());
   _observer.reset();
   EngineBrowserWindow::From(browser)->set_closing();
-  {
-    base::AutoReset<bool> changing(&g_bridge_changing, true);
-    BrowserWindowInterface* hidden =
-        _hidden ? nullptr : _context.hiddenWindow.browser;
-    while (!strip->empty()) {
-      if (hidden) {
-        TabStripModel* to = hidden->GetTabStripModel();
-        to->InsertDetachedTabAt(to->count(),
-                                strip->DetachTabAtForInsertion(0),
-                                AddTabTypes::ADD_NONE);
-      } else if (keepingPages) {
-        content::WebContents* contents = strip->GetWebContentsAt(0);
-        [[ECWebContents fromContents:contents]
-            keepContents:strip->DetachWebContentsAtForInsertion(0)];
-      } else {
-        [[ECWebContents fromContents:strip->GetWebContentsAt(0)]
-            tabWillBeDeleted];
-        strip->DetachAndDeleteWebContentsAt(0);
-      }
-    }
+  BrowserWindowInterface* hidden =
+      _hidden ? nullptr : _context.hiddenWindow.browser;
+  base::OnceClosure close = base::BindOnce(
+      &CloseBrowser, browser->GetWeakPtr(),
+      hidden ? hidden->GetWeakPtr() : base::WeakPtr<BrowserWindowInterface>(),
+      keepingPages);
+  if (!StripIsNotifying()) {
+    std::move(close).Run();
+    return;
   }
-  UnloadController* unload = UnloadController::From(browser);
-  unload->set_force_skip_warning_user_on_close(true);
-  unload->OnWindowClosing();
-  BrowserManagerService::SynchronouslyDestroyBrowser(browser);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                           std::move(close));
 }
 
 // Deletes the tab now, or on a later task while a strip tells its observers
