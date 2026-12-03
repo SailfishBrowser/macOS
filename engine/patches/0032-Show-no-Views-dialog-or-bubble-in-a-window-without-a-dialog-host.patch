@@ -24,7 +24,8 @@ its UI and ends the request the way it ends one it cannot show:
 - Digital credentials: the request and its safety interstitial end with an
   error.
 - Web app install dialogs (beforeinstallprompt, navigator.install): the
-  install is declined.
+  install is declined; the "not supported" dialog an incognito page's
+  navigator.install() reaches first: the request is refused.
 
 Chrome's own windows always have a dialog host, so nothing changes for them.
 ---
@@ -365,6 +366,30 @@ diff --git a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc b/chrome/b
  
    std::optional<base::ScopedClosureRunner> fullscreen_blocker =
        contents->ForSecurityDropFullscreen(display::kInvalidDisplayId);
+diff --git a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+--- a/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
++++ b/chrome/browser/ui/views/web_apps/web_app_install_not_supported_dialog.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/web_applications/web_app_ui_manager.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/constrained_window/constrained_window_views.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -74,7 +75,11 @@ void ShowInstallNotSupportedDialog(content::WebContents* web_contents,
+                                    base::OnceClosure callback) {
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+-  if (!browser) {
++  // The dialog is web-modal, and a window that gives its tabs no host for one
++  // (EngineCore's) cannot show it, so the request is refused.
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents);
++  if (!browser || !tab || !browser->GetWebContentsModalDialogHostForTab(tab)) {
+     std::move(callback).Run();
+     return;
+   }
 diff --git a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
 --- a/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
 +++ b/chrome/browser/ui/web_applications/web_app_dialog_utils.cc
