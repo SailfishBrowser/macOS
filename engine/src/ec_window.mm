@@ -326,7 +326,9 @@ void RegisterWindowFunctions() {
 
 // Every browser of the context's profile is made with the same params, saved
 // by nothing (patches/0027 keeps the session services off as well).
-- (instancetype)initWithContext:(ECBrowserContext*)context hidden:(BOOL)hidden {
+- (instancetype)initWithContext:(ECBrowserContext*)context
+                         hidden:(BOOL)hidden
+            visibleToExtensions:(BOOL)visibleToExtensions {
   Profile* profile = context.profile;
   if (GetBrowserWindowCreationStatusForProfile(*profile) !=
       BrowserWindowInterface::CreationStatus::kOk) {
@@ -342,7 +344,7 @@ void RegisterWindowFunctions() {
     params.should_trigger_session_restore = false;
     BrowserWindowInterface* browser;
     {
-      EngineBrowserWindow::ScopedOwner owner(self, hidden);
+      EngineBrowserWindow::ScopedOwner owner(self, hidden, visibleToExtensions);
       browser = CreateBrowserWindow(std::move(params));
     }
     [self observe:browser];
@@ -352,11 +354,18 @@ void RegisterWindowFunctions() {
 }
 
 - (instancetype)initWithBrowserContext:(ECBrowserContext*)context {
-  return [self initWithContext:context hidden:NO];
+  return [self initWithContext:context hidden:NO visibleToExtensions:YES];
+}
+
+- (instancetype)initWithBrowserContext:(ECBrowserContext*)context
+                   visibleToExtensions:(BOOL)visibleToExtensions {
+  return [self initWithContext:context
+                        hidden:NO
+           visibleToExtensions:visibleToExtensions];
 }
 
 - (instancetype)initHiddenWithBrowserContext:(ECBrowserContext*)context {
-  return [self initWithContext:context hidden:YES];
+  return [self initWithContext:context hidden:YES visibleToExtensions:NO];
 }
 
 - (instancetype)initWithBrowser:(BrowserWindowInterface*)browser

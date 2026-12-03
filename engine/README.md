@@ -413,7 +413,9 @@ scripts, service workers, `webNavigation` and the rest. The bridge adds:
   `onActivated`, `onMoved`, `onAttached`, `onDetached`, `onRemoved`,
   `windows.onCreated`, `onRemoved`, `onFocusChanged`) as the shell changes
   them. The context's hidden window is never seen (patches/0030): a tab
-  moving into it is detached, and one moving out of it attached. The
+  moving into it is detached, and one moving out of it attached. Nor is a
+  window made with `initWithBrowserContext:visibleToExtensions:NO`, which
+  is never an extension's current window either. The
   functions that would change the shell's windows are replaced
   (`ExtensionFunctionRegistry` keeps the last registration): `tabs.create`,
   `update` (URL, active) and `remove` ask the window's delegate, and

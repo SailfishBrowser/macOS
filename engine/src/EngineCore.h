@@ -850,6 +850,10 @@ EC_EXPORT
 @interface ECWindow : NSObject
 // nil when the context's profile can open no windows (Chrome is quitting).
 - (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context;
+// A window extensions never see (chrome.windows, chrome.tabs, their current
+// window), as for a page shown over another window's.
+- (nullable instancetype)initWithBrowserContext:(ECBrowserContext*)context
+                            visibleToExtensions:(BOOL)visibleToExtensions;
 - (instancetype)init NS_UNAVAILABLE;
 @property(weak, nullable) id<ECWindowDelegate> delegate;
 // The window's tabs in order; a web contents is in at most one window, and a

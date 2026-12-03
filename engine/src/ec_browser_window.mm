@@ -251,6 +251,7 @@ class EngineAutofillBubbleHandler : public autofill::AutofillBubbleHandler {
 struct PendingOwner {
   __weak ECWindow* owner = nil;
   bool hidden = false;
+  bool visible_to_extensions = true;
   bool set = false;
 };
 
@@ -270,8 +271,10 @@ ECWebContents* Tab(content::WebContents* contents) {
 
 }  // namespace
 
-EngineBrowserWindow::ScopedOwner::ScopedOwner(ECWindow* owner, bool hidden) {
-  Pending() = {owner, hidden, true};
+EngineBrowserWindow::ScopedOwner::ScopedOwner(ECWindow* owner,
+                                              bool hidden,
+                                              bool visible_to_extensions) {
+  Pending() = {owner, hidden, visible_to_extensions, true};
 }
 
 EngineBrowserWindow::ScopedOwner::~ScopedOwner() {
@@ -290,7 +293,7 @@ EngineBrowserWindow::Create(BrowserWindowInterface* browser,
   Pending() = {};
   return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
       new EngineBrowserWindow(browser, pending.owner, pending.hidden,
-                              !pending.set));
+                              pending.visible_to_extensions, !pending.set));
 }
 
 // static
@@ -304,10 +307,12 @@ EngineBrowserWindow* EngineBrowserWindow::From(
 EngineBrowserWindow::EngineBrowserWindow(BrowserWindowInterface* browser,
                                          ECWindow* owner,
                                          bool hidden,
+                                         bool visible_to_extensions,
                                          bool chrome_opened)
     : browser_(browser),
       owner_(owner),
       hidden_(hidden),
+      visible_to_extensions_(visible_to_extensions),
       chrome_opened_(chrome_opened),
       location_bar_(std::make_unique<EngineLocationBar>()),
       autofill_bubble_handler_(
@@ -652,9 +657,10 @@ void EngineBrowserWindow::WebContentsCreated(
   [Tab(source) didCreateContents:new_contents];
 }
 
-// Extensions never see a context's hidden window.
+// Extensions never see a context's hidden window, nor a window the shell
+// keeps from them.
 bool EngineBrowserWindow::IsVisibleToExtensions() const {
-  return !hidden_;
+  return visible_to_extensions_;
 }
 
 std::unique_ptr<FindBar> EngineBrowserWindow::CreateFindBar() {
