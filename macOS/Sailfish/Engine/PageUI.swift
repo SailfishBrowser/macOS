@@ -92,22 +92,36 @@ extension Engine {
     dialogs[tab] = nil
   }
 
-  // A Chromium page's HTTP Basic or Digest challenge, in the sheet a WebKit page's uses.
+  // A Chromium page's HTTP Basic or Digest challenge, in the sheet a WebKit page's uses, asked once its page is shown
+  // if it is still the tab's request then.
   @objc(webContents:requestsCredentialForHost:completionHandler:)
   func webContents(
     _ contents: ECWebContents, requestsCredentialForHost host: String,
     completionHandler: @escaping (String?, String?) -> Void
   ) {
-    if defers(contents, {
-      self.webContents(contents, requestsCredentialForHost: host, completionHandler: completionHandler)
-    }) { return }
     guard let tab = tab(of: contents) else { return completionHandler(nil, nil) }
+    let request = UUID()
+    credentialRequests[tab] = request
+    askCredential(request, of: contents, tab: tab, host: host, completionHandler)
+  }
+
+  private func askCredential(
+    _ request: UUID, of contents: ECWebContents, tab: UUID, host: String,
+    _ completionHandler: @escaping (String?, String?) -> Void
+  ) {
+    if defers(contents, { self.askCredential(request, of: contents, tab: tab, host: host, completionHandler) }) {
+      return
+    }
+    guard self.tab(of: contents) == tab, credentialRequests[tab] == request else { return }
     askCredential(for: tab, host: host) { completionHandler($0?.user, $0?.password) }
   }
 
-  // The engine withdrew the challenge (the page went away, or another tab answered it); its sheet goes away.
+  // The engine withdrew the challenge (the page went away, or another tab answered it): a request still waiting for
+  // its page is dropped, and its sheet, waiting or shown, goes away.
   func webContentsDidDismissCredentialRequest(_ contents: ECWebContents) {
-    guard let tab = tab(of: contents), let sheet = credentialSheets[tab] else { return }
+    guard let tab = tab(of: contents) else { return }
+    credentialRequests[tab] = nil
+    guard let sheet = credentialSheets.removeValue(forKey: tab) else { return }
     sheet.sheetParent?.endSheet(sheet, returnCode: .abort)
   }
 
@@ -129,7 +143,11 @@ extension Engine {
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
     credentialSheets[tab] = alert.window
-    present(alert.window, for: tab, { alert.beginSheetModal(for: $0, completionHandler: $1) }) { [weak self] response in
+    present(alert.window, for: tab, { [weak self] window, done in
+      // A sheet that waited for its tab is shown only while it is still the tab's.
+      guard self?.credentialSheets[tab] === alert.window else { return done(.abort) }
+      alert.beginSheetModal(for: window, completionHandler: done)
+    }) { [weak self] response in
       if self?.credentialSheets[tab] === alert.window {
         self?.credentialSheets[tab] = nil
       }

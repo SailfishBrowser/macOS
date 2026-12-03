@@ -63,7 +63,9 @@ final class Engine: NSObject, @preconcurrency ECWebContentsDelegate {
   @ObservationIgnored var incognitoHTTPHosts: [UUID: Set<String>] = [:]
   // Sheets shown for each tab's page, dismissed when the tab closes.
   @ObservationIgnored var sheets: [UUID: [NSWindow]] = [:]
-  // The open HTTP sign-in sheet of each tab, which the engine can withdraw.
+  // Each tab's HTTP sign-in request from a Chromium page and its sheet, waiting or shown, which the engine can
+  // withdraw.
+  @ObservationIgnored var credentialRequests: [UUID: UUID] = [:]
   @ObservationIgnored var credentialSheets: [UUID: NSWindow] = [:]
   // Sheets and requests waiting for their page to be shown, by page id, run again when it is (or closes).
   @ObservationIgnored var pendingSheets: [UUID: [@MainActor () -> Void]] = [:]
